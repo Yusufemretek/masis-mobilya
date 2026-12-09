@@ -1,0 +1,16 @@
+{
+  "name": "masis-mobilya",
+  "version": "1.0.0",
+  "description": "Masis Mobilya stok, müşteri ve gelir-gider takip uygulaması (Supabase)",
+  "type": "module",
+  "private": true,
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "health": "node scripts/healthcheck.mjs"
+  },
+  "engines": {
+    "node": ">=20.12"
+  }
+}

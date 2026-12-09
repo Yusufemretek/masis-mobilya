@@ -1,0 +1,9 @@
+{
+  "name": "Masis Mobilya",
+  "short_name": "Masis",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#faf7f3",
+  "theme_color": "#7a4b24",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}
