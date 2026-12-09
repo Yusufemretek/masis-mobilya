@@ -81,6 +81,8 @@ const ROUTES = [
   ['DELETE', '/api/payee-payments/:id', 'payee_payment_delete'],
   ['GET', '/api/messages', 'messages_list'],
   ['POST', '/api/messages/log', 'message_log_add'],
+  ['GET', '/api/shop', 'shop_get'],
+  ['PUT', '/api/shop', 'shop_save'],
   ['GET', '/api/backup', 'backup'],
 ].map(([m, pattern, fn]) => [m, new RegExp('^' + pattern.replace(':id', '(\\d+)') + '$'), fn]);
 
@@ -130,11 +132,26 @@ const NAV = [
   { path: 'kasa', label: 'Gelir-Gider', icon: 'wallet' },
 ];
 
+// ---------- Yazdırma ----------
+// #printArea doluyken yazıcıya yalnızca o gider (style.css @media print). Sayfa başlığı PDF'in dosya adı olur.
+const APP_TITLE = document.title;
+function setPrint(html, title) {
+  $('#printArea').innerHTML = html;
+  document.body.classList.add('has-print');
+  document.title = title;
+}
+function clearPrint() {
+  $('#printArea').innerHTML = '';
+  document.body.classList.remove('has-print');
+  document.title = APP_TITLE;
+}
+
 // ---------- Modal ----------
 const modal = $('#modal');
 let modalCtx = null;
 
 function openModal({ title, body, foot, submitLabel = 'Kaydet', onSubmit, actions = {}, onMount }) {
+  clearPrint();
   $('#modalTitle').textContent = title;
   // Gövdeyi yenisiyle değiştir: önceki formdan kalan olay dinleyicileri temizlenir
   const oldBody = $('#modalBody');
@@ -153,7 +170,7 @@ function closeModal() { if (modal.open) modal.close(); modalCtx = null; }
 function modalError(msg) { const el = $('#modalError'); el.textContent = msg; el.hidden = false; }
 
 $('#modalClose').addEventListener('click', closeModal);
-modal.addEventListener('close', () => { modalCtx = null; });
+modal.addEventListener('close', () => { modalCtx = null; clearPrint(); });
 modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
 
 $('#modalForm').addEventListener('submit', async (e) => {
@@ -868,6 +885,7 @@ async function openSale(id) {
         </div>`).join('') || '<div class="empty">Henüz ödeme alınmadı.</div>'}</div>
       ${s.notes ? `<div class="section-title">Not</div><div style="white-space:pre-wrap">${esc(s.notes)}</div>` : ''}`,
     foot: `<button type="button" class="btn danger" data-act="del">Satışı sil</button><span class="spacer"></span>
+           <button type="button" class="btn" data-act="slip">Sipariş fişi</button>
            ${s.remaining > 0.004 ? '<button type="button" class="btn primary" data-act="pay">Ödeme al</button>' : ''}
            <button type="button" class="btn" data-act="close">Kapat</button>`,
     onMount: (b) => {
@@ -885,6 +903,7 @@ async function openSale(id) {
     },
     actions: {
       pay: () => paymentForm(s),
+      slip: () => openSlip(s.id),
       delPay: async (el) => {
         if (!confirm('Bu ödeme kaydı silinsin mi?')) return;
         await api(`/api/transactions/${el.dataset.id}`, { method: 'DELETE' });
@@ -896,6 +915,62 @@ async function openSale(id) {
         closeModal(); toast('Satış silindi'); refresh();
       },
     },
+  });
+}
+
+// Müşteriye verilen sipariş fişi. Kartın hangi POS'tan çekildiği gibi iç bilgiler fişe yazılmaz.
+function slipHtml(s, c, shop) {
+  const m = (n) => fmt2.format(n || 0);
+  const line = (label, value) => (value ? `<div><span>${label}</span><strong>${esc(value)}</strong></div>` : '');
+  return `
+    <article class="slip">
+      <header class="slip-head">
+        <div>
+          <div class="slip-shop">${esc(shop.name || 'Masis Mobilya')}</div>
+          ${shop.address ? `<div class="slip-pre">${esc(shop.address)}</div>` : ''}
+          ${shop.phone ? `<div>Tel: ${esc(shop.phone)}</div>` : ''}
+        </div>
+        <div class="slip-no"><div class="slip-title">SİPARİŞ FİŞİ</div><div>No: <strong>${s.id}</strong></div><div>Tarih: <strong>${fmtDate(s.date)}</strong></div></div>
+      </header>
+      <section class="slip-info">
+        ${line('Müşteri', c.name || s.customer_name || 'Perakende')}
+        ${line('Telefon', c.phone || s.customer_phone)}
+        ${line('Adres', c.address)}
+        ${line('Teslim tarihi', s.delivery_date ? fmtDate(s.delivery_date) : '')}
+      </section>
+      <table class="slip-items">
+        <thead><tr><th>Ürün</th><th>Adet</th><th>Birim fiyat</th><th>Tutar</th></tr></thead>
+        <tbody>${s.items.map((it) => `<tr><td>${esc(it.name)}</td><td>${it.quantity}</td><td>${m(it.unit_price)}</td><td>${m(it.quantity * it.unit_price)}</td></tr>`).join('')}</tbody>
+      </table>
+      <section class="slip-totals">
+        ${s.discount ? `<div><span>Ara toplam</span><span>${m(s.subtotal)}</span></div><div><span>İndirim</span><span>−${m(s.discount)}</span></div>` : ''}
+        <div class="slip-grand"><span>Toplam</span><span>${m(s.total)}</span></div>
+        ${s.payments.map((p) => `<div><span>Ödeme ${fmtDate(p.date)}${p.method ? ` (${esc(p.method)})` : ''}</span><span>${m(p.amount)}</span></div>`).join('')}
+        <div class="slip-grand"><span>Kalan</span><span>${m(Math.max(0, s.remaining))}</span></div>
+      </section>
+      ${s.notes ? `<section class="slip-note"><strong>Not</strong><div class="slip-pre">${esc(s.notes)}</div></section>` : ''}
+      ${shop.slip_note ? `<section class="slip-note slip-pre">${esc(shop.slip_note)}</section>` : ''}
+      <footer class="slip-foot">
+        <div class="slip-signs"><div>Müşteri imza</div><div>Mağaza yetkilisi imza</div></div>
+        <p>Bu belge sipariş fişidir, fatura yerine geçmez.</p>
+      </footer>
+    </article>`;
+}
+
+async function openSlip(id) {
+  const s = await api(`/api/sales/${id}`);
+  const [c, shop] = await Promise.all([
+    s.customer_id ? api(`/api/customers/${s.customer_id}`) : {},
+    api('/api/shop').catch(() => ({})), // mağaza bilgisi alınamazsa fiş yalnızca mağaza adıyla çıkar
+  ]);
+  const html = slipHtml(s, c, shop);
+  openModal({
+    title: `Sipariş fişi #${s.id}`,
+    body: `${shop.phone || shop.address ? '' : '<p class="hint" style="margin-top:0">Fişte mağaza adresi ve telefonu çıksın isterseniz Ayarlar → Mağaza bilgileri bölümünü doldurun.</p>'}${html}`,
+    foot: `<button type="button" class="btn" data-act="back">Satışa dön</button><span class="spacer"></span>
+           <button type="button" class="btn primary" data-act="print">Yazdır / PDF</button>`,
+    onMount: () => setPrint(html, `Siparis-Fisi-${s.id}${c.name ? `-${c.name.trim().replace(/[\s/\\:*?"<>|]+/g, '-')}` : ''}`),
+    actions: { print: () => window.print(), back: () => openSale(s.id) },
   });
 }
 
@@ -1334,9 +1409,23 @@ async function waHistory() {
 // AYARLAR
 // =====================================================================
 async function pageSettings() {
+  let shop = null, shopError = '';
+  try { shop = await api('/api/shop'); } catch (err) { if (err instanceof AuthError) throw err; shopError = err.message; }
   view.innerHTML = `
     <div class="page-head"><h1>Ayarlar</h1></div>
     <div class="two-col">
+      <section class="card card-pad">
+        <h2 style="margin-bottom:8px">Mağaza bilgileri</h2>
+        <p class="muted" style="margin-top:0">Sipariş fişinde görünür.</p>
+        <form id="shopForm" class="fields">
+          <label class="field"><span>Mağaza adı</span><input name="name" maxlength="120" value="${esc(shop?.name || 'Masis Mobilya')}"></label>
+          <label class="field"><span>Telefon</span><input name="phone" type="tel" maxlength="60" value="${esc(shop?.phone)}"></label>
+          <label class="field"><span>Adres</span><textarea name="address" rows="2" maxlength="300">${esc(shop?.address)}</textarea></label>
+          <label class="field"><span>Fişin altına yazılacak not</span><textarea name="slip_note" rows="2" maxlength="1000" placeholder="Örn. teslimat veya iade koşulları">${esc(shop?.slip_note)}</textarea></label>
+          ${shopError ? `<p class="form-error" style="margin:0">${esc(shopError)}</p>` : ''}
+          <button class="btn primary" type="submit"${shop ? '' : ' disabled'}>Kaydet</button>
+        </form>
+      </section>
       <section class="card card-pad">
         <h2 style="margin-bottom:12px">Şifre değiştir</h2>
         <form id="pwForm" class="fields">
@@ -1360,6 +1449,13 @@ async function pageSettings() {
         <button class="btn danger" data-act="logout">Çıkış yap</button>
       </section>
     </div>`;
+  $('#shopForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('/api/shop', { method: 'PUT', body: Object.fromEntries(new FormData(e.target)) });
+      toast('Mağaza bilgileri kaydedildi');
+    } catch (err) { toast(err.message, true); }
+  });
   $('#pwForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     try {

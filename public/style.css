@@ -393,3 +393,39 @@ button.bar-col:hover { background: var(--surface-2); }
 /* Gider: ödenmemiş kısım ipucu */
 .payee-hint { margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); color: var(--text); }
 .num.muted { color: var(--muted); }
+
+/* ---------- Sipariş fişi (önizleme + yazdırma) ---------- */
+.slip { background: #fff; color: #111; color-scheme: light; border: 1px solid #ccc; padding: 18px; font-size: 13px; line-height: 1.4; }
+.slip-head { display: flex; justify-content: space-between; gap: 16px; border-bottom: 2px solid #111; padding-bottom: 10px; }
+.slip-shop { font-size: 20px; font-weight: 700; line-height: 1.2; }
+.slip-title { font-weight: 700; }
+.slip-no { text-align: right; white-space: nowrap; }
+.slip-pre { white-space: pre-wrap; }
+.slip-info { padding: 10px 0; }
+.slip-info > div { display: flex; gap: 8px; }
+.slip-info span { flex: 0 0 90px; color: #444; }
+.slip-info strong { font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+.slip-items { width: 100%; border-collapse: collapse; }
+.slip-items th, .slip-items td { border-bottom: 1px solid #bbb; padding: 6px 4px; text-align: right; vertical-align: top; font-variant-numeric: tabular-nums; }
+.slip-items th { border-bottom-color: #111; font-weight: 600; }
+.slip-items th:first-child, .slip-items td:first-child { text-align: left; padding-left: 0; overflow-wrap: anywhere; }
+.slip-items td:not(:first-child) { white-space: nowrap; }
+.slip-totals { margin: 10px 0 0 auto; max-width: 300px; font-variant-numeric: tabular-nums; }
+.slip-totals > div { display: flex; justify-content: space-between; gap: 12px; padding: 2px 4px 2px 0; }
+.slip-totals span:last-child { white-space: nowrap; }
+.slip-grand { font-weight: 700; font-size: 15px; }
+.slip-note { margin-top: 14px; overflow-wrap: anywhere; }
+.slip-signs { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; margin-top: 28px; text-align: center; }
+.slip-signs > div { padding-bottom: 52px; border-bottom: 1px solid #111; }
+.slip-foot p { margin: 12px 0 0; font-size: 11px; color: #444; text-align: center; }
+
+.print-area { display: none; }
+@media print {
+  @page { margin: 12mm; }
+  html:has(.has-print), body.has-print { background: #fff; }
+  body.has-print > :not(.print-area) { display: none !important; }
+  body.has-print > .print-area { display: block; }
+  .print-area .slip { border: 0; padding: 0; }
+  .slip-items thead { display: table-header-group; }
+  .slip-items tr, .slip-totals, .slip-foot { break-inside: avoid; }
+}

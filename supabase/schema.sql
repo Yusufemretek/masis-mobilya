@@ -969,6 +969,38 @@ begin
     order by m.id desc limit 200) s);
 end $$;
 
+-- ---------------------------------------------------------------- API: mağaza bilgileri (sipariş fişi başlığı)
+
+create table if not exists masis.shop (
+  id integer primary key default 1 check (id = 1),
+  name text not null default 'Masis Mobilya',
+  phone text not null default '',
+  address text not null default '',
+  slip_note text not null default ''
+);
+alter table masis.shop enable row level security;
+insert into masis.shop (id) values (1) on conflict (id) do nothing;
+
+create or replace function public.api_shop_get(p jsonb default '{}') returns jsonb
+language plpgsql security definer set search_path = masis, pg_temp as $$
+begin
+  perform masis.guard();
+  return (select to_jsonb(x) - 'id' from masis.shop x where x.id = 1);
+end $$;
+
+create or replace function public.api_shop_save(p jsonb) returns jsonb
+language plpgsql security definer set search_path = masis, pg_temp as $$
+begin
+  perform masis.guard();
+  update masis.shop set
+    name = coalesce(nullif(masis.str(p->>'name', 120), ''), 'Masis Mobilya'),
+    phone = masis.str(p->>'phone', 60),
+    address = masis.str(p->>'address', 300),
+    slip_note = masis.str(p->>'slip_note', 1000)
+  where id = 1;
+  return public.api_shop_get();
+end $$;
+
 -- ---------------------------------------------------------------- API: yedek
 
 create or replace function public.api_backup(p jsonb default '{}') returns jsonb
@@ -985,7 +1017,8 @@ begin
     'transactions', (select masis.jarr(jsonb_agg(to_jsonb(x) order by x.id)) from masis.transactions x),
     'message_log', (select masis.jarr(jsonb_agg(to_jsonb(x) order by x.id)) from masis.message_log x),
     'payees', (select masis.jarr(jsonb_agg(to_jsonb(x) order by x.id)) from masis.suppliers x),
-    'payee_payments', (select masis.jarr(jsonb_agg(to_jsonb(x) order by x.id)) from masis.payee_payments x));
+    'payee_payments', (select masis.jarr(jsonb_agg(to_jsonb(x) order by x.id)) from masis.payee_payments x),
+    'shop', (select to_jsonb(x) - 'id' from masis.shop x where x.id = 1));
 end $$;
 
 -- ---------------------------------------------------------------- canlı tutma (health ping)
