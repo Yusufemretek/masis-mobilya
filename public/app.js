@@ -509,10 +509,10 @@ async function pageCustomers() {
   };
 }
 
-function customerFields(c = null, prefix = '') {
+function customerFields(c = null, prefix = '', phoneRequired = false) {
   return `
     <label class="field span-2"><span>Ad soyad *</span><input name="${prefix}name" value="${esc(c?.name)}" autocomplete="off"></label>
-    <label class="field"><span>Telefon</span><input name="${prefix}phone" type="tel" inputmode="tel" value="${esc(c?.phone)}" placeholder="05xx xxx xx xx"></label>
+    <label class="field"><span>Telefon${phoneRequired ? ' *' : ''}</span><input name="${prefix}phone" type="tel" inputmode="tel" value="${esc(c?.phone)}" placeholder="05xx xxx xx xx"></label>
     <label class="field"><span>E-posta</span><input name="${prefix}email" type="email" value="${esc(c?.email)}"></label>
     <label class="field span-2"><span>Adres</span><textarea name="${prefix}address" rows="2">${esc(c?.address)}</textarea></label>`;
 }
@@ -612,11 +612,12 @@ async function saleForm({ customerId = null } = {}) {
     `<option value="${p.id}">${esc(p.name)} (stok: ${p.quantity})</option>`).join('')}<option value="custom">+ Listede olmayan ürün / özel sipariş</option>`;
   const itemRow = () => `
     <div class="item-row">
+      <div class="item-head"><span class="item-no"></span><span class="item-line num"></span>
+        <button type="button" class="icon-btn item-remove" data-act="removeItem" aria-label="Ürünü çıkar">✕</button></div>
       <label class="field item-product"><span>Ürün</span><select class="it-product">${productOpts}</select>
         <input class="it-name" placeholder="Ürün adı" hidden></label>
       <label class="field"><span>Adet</span><input class="it-qty" type="number" min="1" step="1" inputmode="numeric" value="1"></label>
       <label class="field"><span>Birim fiyat (₺)</span><input class="it-price" inputmode="decimal"></label>
-      <button type="button" class="icon-btn item-remove" data-act="removeItem" aria-label="Satırı sil">✕</button>
     </div>`;
 
   openModal({
@@ -624,20 +625,19 @@ async function saleForm({ customerId = null } = {}) {
     submitLabel: 'Satışı kaydet',
     body: `
       <div class="fields cols-2">
-        <label class="field span-2"><span>Müşteri</span>
+        <label class="field span-2"><span>Müşteri *</span>
           <select name="customer_id" id="custSel">
-            <option value="">Perakende (kayıtsız müşteri)</option>
-            <option value="new">+ Yeni müşteri ekle</option>
-            ${customers.map((c) => `<option value="${c.id}"${c.id === customerId ? ' selected' : ''}>${esc(c.name)}${c.phone ? ` — ${esc(c.phone)}` : ''}</option>`).join('')}
+            <option value="new"${customerId ? '' : ' selected'}>+ Yeni müşteri (bilgilerini aşağıya yazın)</option>
+            ${customers.length ? `<optgroup label="Kayıtlı müşteriler">${customers.map((c) => `<option value="${c.id}"${c.id === customerId ? ' selected' : ''}>${esc(c.name)}${c.phone ? ` — ${esc(c.phone)}` : ''}</option>`).join('')}</optgroup>` : ''}
           </select>
         </label>
-        <div class="fields cols-2 span-2" id="newCust" hidden>${customerFields(null, 'nc_')}</div>
+        <div class="fields cols-2 span-2 new-cust" id="newCust" hidden>${customerFields(null, 'nc_', true)}</div>
         <label class="field"><span>Satış tarihi</span><input name="date" type="date" value="${todayStr()}"></label>
         <label class="field"><span>Teslimat durumu</span><select name="delivery_status">${options(DELIVERY, 'Bekliyor')}</select></label>
       </div>
-      <div class="section-title">Ürünler</div>
+      <div class="section-title">Ürünler <span class="item-count" id="itemCount"></span></div>
       <div class="items" id="items">${itemRow()}</div>
-      <button type="button" class="btn sm" style="margin-top:8px" data-act="addItem">+ Ürün satırı ekle</button>
+      <button type="button" class="btn block add-item" data-act="addItem">+ Başka ürün ekle</button>
       <div class="section-title">Ödeme</div>
       <div class="fields cols-2">
         <label class="field"><span>İndirim (₺)</span><input name="discount" inputmode="decimal" placeholder="0"></label>
@@ -655,9 +655,17 @@ async function saleForm({ customerId = null } = {}) {
 
       const calc = () => {
         let sub = 0;
-        for (const r of $$('.item-row', b)) {
-          try { sub += Number($('.it-qty', r).value || 0) * parseMoney($('.it-price', r).value); } catch { /* */ }
-        }
+        const rows = $$('.item-row', b);
+        rows.forEach((r, i) => {
+          let line = 0;
+          try { line = Number($('.it-qty', r).value || 0) * parseMoney($('.it-price', r).value); } catch { /* */ }
+          sub += line;
+          $('.item-no', r).textContent = `${i + 1}. ürün`;
+          $('.item-line', r).textContent = line ? fmt(line) : '';
+          $('.item-remove', r).hidden = rows.length === 1;
+        });
+        const filled = rows.filter((r) => $('.it-product', r).value).length;
+        $('#itemCount', b).textContent = filled > 1 ? `(${filled} ürün)` : '';
         let disc = 0; let paid = 0;
         try { disc = parseMoney($('[name=discount]', b).value); } catch { /* */ }
         const total = round2(sub - disc);
@@ -683,7 +691,13 @@ async function saleForm({ customerId = null } = {}) {
       });
       b.addEventListener('input', calc);
       calc();
-      modalCtx.actions.addItem = () => { $('#items', b).insertAdjacentHTML('beforeend', itemRow()); calc(); };
+      modalCtx.actions.addItem = () => {
+        $('#items', b).insertAdjacentHTML('beforeend', itemRow());
+        calc();
+        const last = $$('.item-row', b).at(-1);
+        last.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        $('.it-product', last).focus();
+      };
       modalCtx.actions.removeItem = (el) => {
         if ($$('.item-row', b).length > 1) el.closest('.item-row').remove();
         calc();
@@ -712,17 +726,22 @@ async function saleForm({ customerId = null } = {}) {
       }).filter(Boolean);
       if (short.length && !confirm(`Stokta yeterli olmayan ürünler var:\n${short.join('\n')}\n\nYine de satış kaydedilsin mi? (Stok eksiye düşer)`)) return false;
 
+      let customerSel = v.customer_id;
+      if (customerSel === 'new') {
+        if (!v.nc_name?.trim()) throw new Error('Müşterinin adını yazın.');
+        if (!v.nc_phone?.trim()) throw new Error('Müşterinin telefonunu yazın.');
+        // Aynı telefonla kayıtlı müşteri varsa ona yaz (mükerrer kayıt olmasın)
+        const digits = (t) => String(t || '').replace(/\D/g, '').slice(-10);
+        const same = customers.find((c) => digits(c.phone) && digits(c.phone) === digits(v.nc_phone));
+        if (same && confirm(`Bu telefonla kayıtlı müşteri var: ${same.name}.\n\nSatış bu müşteriye yazılsın mı? (İptal: yeni müşteri olarak kaydedilir)`)) customerSel = String(same.id);
+      }
       const body = {
-        customer_id: v.customer_id && v.customer_id !== 'new' ? Number(v.customer_id) : null,
-        new_customer: v.customer_id === 'new' ? { name: v.nc_name, phone: v.nc_phone, email: v.nc_email, address: v.nc_address } : null,
+        customer_id: customerSel !== 'new' ? Number(customerSel) : null,
+        new_customer: customerSel === 'new' ? { name: v.nc_name, phone: v.nc_phone, email: v.nc_email, address: v.nc_address } : null,
         date: v.date, delivery_status: v.delivery_status, delivery_date: v.delivery_date,
         discount: parseMoney(v.discount, 'İndirim'), paid_amount: parseMoney(v.paid_amount, 'Alınan ödeme'),
         payment_method: v.payment_method, notes: v.notes, items,
       };
-      if (v.customer_id === 'new' && !v.nc_name?.trim()) throw new Error('Yeni müşterinin adını yazın.');
-      const subtotal = items.reduce((a, it) => a + it.quantity * it.unit_price, 0);
-      if (!body.customer_id && !body.new_customer && body.paid_amount < round2(subtotal - body.discount) - 0.004 &&
-          !confirm('Ödemenin tamamı alınmadı ama müşteri seçilmedi. Kalan borç kime ait olduğu bilinmeden kaydedilecek. Devam edilsin mi?')) return false;
       const r = await api('/api/sales', { method: 'POST', body });
       toast('Satış kaydedildi');
       refresh();

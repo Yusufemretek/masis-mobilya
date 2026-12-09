@@ -512,11 +512,15 @@ declare
   v_sale_id bigint;
 begin
   perform masis.guard();
+  -- Her satış bir müşteriye yazılır: kayıtlı müşteri ya da yeni müşteri (ad + telefon zorunlu)
   cust_id := masis.opt_id(p->>'customer_id');
-  if cust_id is null and masis.str(p->'new_customer'->>'name') <> '' then
+  if cust_id is null then
+    if jsonb_typeof(p->'new_customer') is distinct from 'object' then
+      perform masis.fail('Müşteri seçin ya da yeni müşterinin bilgilerini girin.');
+    end if;
+    if masis.str(p->'new_customer'->>'phone') = '' then perform masis.fail('Müşterinin telefonunu yazın.'); end if;
     cust_id := masis.customer_insert(p->'new_customer');
-  end if;
-  if cust_id is not null and not exists (select 1 from masis.customers where id = cust_id) then
+  elsif not exists (select 1 from masis.customers where id = cust_id) then
     perform masis.fail('Müşteri bulunamadı.');
   end if;
 

@@ -256,10 +256,18 @@ input[type="checkbox"] { width: 20px; min-height: 20px; height: 20px; accent-col
   border-radius: 10px; background: var(--surface-2);
   grid-template-columns: 1fr 1fr auto;
 }
+.item-row { grid-template-columns: 1fr 1fr; }
 .item-row .item-product { grid-column: 1 / -1; }
-.item-row .item-remove { align-self: end; }
+.item-head { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.item-head .item-no { font-weight: 700; font-size: 13px; color: var(--accent); }
+.item-head .item-line { margin-left: auto; font-weight: 600; }
+.item-head .item-remove { width: 30px; height: 30px; }
+.item-count { text-transform: none; letter-spacing: 0; color: var(--accent); }
+.btn.add-item { margin-top: 10px; border: 1.5px dashed var(--accent); color: var(--accent); background: transparent; font-weight: 600; }
+.btn.add-item:hover { background: var(--accent-soft); }
+.new-cust { padding: 12px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); }
 @media (min-width: 640px) {
-  .item-row { grid-template-columns: 1fr 80px 120px auto; align-items: end; }
+  .item-row { grid-template-columns: 1fr 90px 140px; align-items: end; }
   .item-row .item-product { grid-column: auto; }
 }
 .totals { display: grid; gap: 4px; padding: 12px; border-radius: 10px; background: var(--accent-soft); }
