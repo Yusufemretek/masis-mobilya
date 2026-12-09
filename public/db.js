@@ -1,6 +1,8 @@
 // Supabase istemcisi (bağımlılıksız): oturum yönetimi + api_* fonksiyon çağrıları.
-// İstekler kendi sunucumuzun sb/ yoluna gider; Supabase adresi ve anahtarı sunucuda durur (server.js).
-const BASE = 'sb';
+// İstekler aracı sunucunun sb/ yoluna gider; Supabase adresi ve anahtarı yalnızca orada durur (server.js).
+import { API_BASE } from './config.js';
+
+const BASE = API_BASE ? `${API_BASE.replace(/\/+$/, '')}/sb` : 'sb';
 
 const STORE = 'masis.session';
 let session = load();

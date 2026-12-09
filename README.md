@@ -18,10 +18,16 @@ Telefon ve bilgisayardan kullanılabilen, şifreyle korunan işletme takip uygul
 - **Gelir** = gerçekten alınan paralar (satış anında alınan ödeme + sonradan yapılan tahsilatlar + elle girilen gelirler).
 - **Alacak** = sat## Mimari
 
-- **Veritabanı ve giriş:** Supabase (Postgres + Auth).
-- **Sunucu (`server.js`):** `public/` klasöründeki siteyi sunar ve tarayıcıdan gelen `/sb/...` isteklerini Supabase'e iletir (`lib/supabase-proxy.mjs`). Ek paket gerektirmez.
-- **Supabase adresi ve anahtarı tarayıcıya hiç gitmez.** Yalnızca sunucudaki ortam değişkenlerinde durur: yerelde `.env` dosyası, GitHub'da depo Secrets. Bu yüzden GitHub'daki kodda da yer almaz.
-- Vekil sunucu yalnızca uygulamanın kullandığı istekleri geçirir: giriş, oturum yenileme, çıkış, şifre değiştirme ve `api_*` fonksiyonları. Kayıt olma, tablo okuma gibi diğer tüm istekleri reddeder.
+```
+Tarayıcı ──► GitHub Pages (site: public/)
+   │
+   └──► Aracı sunucu (karego sunucusu, /sb/...) ──► Supabase (Postgres + Auth)
+```
+
+- **Site:** `public/` klasörü GitHub Pages'te yayınlanır (`.github/workflows/pages.yml`).
+- **Aracı sunucu:** `server.js` ve `lib/supabase-proxy.mjs`. Karego sunucusunda `masis-proxy` adlı systemd servisi olarak, yalnızca `127.0.0.1:3100`'de çalışır. Dışarıya nginx ile açılır.
+- **Supabase adresi ve anahtarı tarayıcıya hiç gitmez.** Yalnızca aracı sunucuda (`/etc/masis-mobilya.env`), yerelde `.env` dosyasında ve GitHub Secrets'ta durur. Kodda yer almaz.
+- Aracı sunucu yalnızca uygulamanın kullandığı istekleri geçirir: giriş, oturum yenileme, çıkış, şifre değiştirme ve `api_*` fonksiyonları. Tarayıcı isteklerini de yalnızca `ALLOWED_ORIGINS`'teki site adreslerinden kabul eder.
 - Tablolar `masis` şemasındadır ve API'ye kapalıdır. Her `api_*` fonksiyonu, giriş yapan hesabın yönetici olup olmadığını kontrol eder.
 
 ## Kurulum (bir kez)
@@ -48,14 +54,24 @@ npm start
 
 Tarayıcıda `http://localhost:3000` adresini açın.
 
-## İnternete açma
+## Yayınlama
 
-Site artık küçük bir Node sunucusuyla çalışır; çünkü Supabase bilgilerini gizleyen vekil sunucu bu. Render, Railway, Fly.io ya da bir VPS kullanılabilir:
+### Aracı sunucu (karego sunucusu)
 
-- Başlatma komutu: `npm start`
-- Ortam değişkenleri: `SUPABASE_URL`, `SUPABASE_KEY` (ve barındırma servisi istiyorsa `PORT`)
+```bash
+./scripts/deploy-proxy.sh
+```
 
-HTTPS bu servislerde otomatik gelir. VPS'te önüne Caddy konabilir.
+Bu komut kodu `/opt/masis-mobilya`'ya kopyalar ve `.env` içindeki `SUPABASE_URL`, `SUPABASE_KEY` ve `ALLOWED_ORIGINS` değerlerini sunucuya yazar. Ardından servisi yeniden başlatıp çalıştığını kontrol eder. Kod değiştikçe tekrar çalıştırmak yeterli.
+
+Dışarıya açmak için (alan adı alınınca) `deploy/nginx-masis-api.conf` dosyasındaki adımlar uygulanır. Sertifika `certbot` ile alınır.
+
+### Site (GitHub Pages)
+
+1. Depo ayarları → *Settings → Pages → Source: GitHub Actions*.
+2. *Settings → Secrets and variables → Actions → Variables* altına `API_BASE` ekleyin. Değeri aracı sunucunun adresidir, ör. `https://api.masismobilya.com`.
+3. `public/` değiştikçe site otomatik yayınlanır. Elle yayınlamak için: *Actions → Siteyi yayınla → Run workflow*.
+4. Sitenin adresi aracı sunucudaki `ALLOWED_ORIGINS` listesinde olmalıdır. Özel alan adı bağlanınca onu da ekleyip `deploy-proxy.sh`'yi tekrar çalıştırın.
 
 ## Yedekleme
 

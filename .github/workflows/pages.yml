@@ -1,0 +1,40 @@
+# Siteyi (public/) GitHub Pages'te yayınlar.
+# Aracı sunucunun adresi depo değişkeni API_BASE'den gelir:
+#   Settings → Secrets and variables → Actions → Variables → API_BASE (ör. https://api.masismobilya.com)
+name: Siteyi yayınla
+
+on:
+  push:
+    branches: [main]
+    paths: ['public/**', '.github/workflows/pages.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Aracı sunucu adresini yaz
+        env:
+          API_BASE: ${{ vars.API_BASE }}
+        run: |
+          if [ -z "$API_BASE" ]; then echo "::error::API_BASE depo değişkeni tanımlı değil"; exit 1; fi
+          printf "export const API_BASE = '%s';\n" "$API_BASE" > public/config.js
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,31 @@
+# Masis Mobilya — Supabase aracı sunucusu (systemd)
+# Kurulum: scripts/deploy-proxy.sh  (dosyayı /etc/systemd/system/ altına kopyalar)
+[Unit]
+Description=Masis Mobilya Supabase araci sunucusu
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/opt/masis-mobilya
+ExecStart=/usr/bin/node server.js
+# SUPABASE_URL, SUPABASE_KEY, ALLOWED_ORIGINS burada durur (yalnızca root okuyabilir)
+EnvironmentFile=/etc/masis-mobilya.env
+Environment=HOST=127.0.0.1 PORT=3100 NODE_ENV=production
+Restart=always
+RestartSec=3
+
+# Ayrı, yetkisiz bir kullanıcıyla ve kısıtlı izinlerle çalışır; karego'ya dokunamaz
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=150M
+
+[Install]
+WantedBy=multi-user.target

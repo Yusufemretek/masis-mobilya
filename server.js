@@ -34,7 +34,13 @@ async function handleProxy(req, res, url) {
   const body = Buffer.concat(chunks);
   const request = new Request(url, {
     method: req.method,
-    headers: { authorization: req.headers.authorization || '', 'content-type': 'application/json' },
+    headers: {
+      authorization: req.headers.authorization || '',
+      'content-type': 'application/json',
+      origin: req.headers.origin || '',
+      // Kendi sitemizden gelen istekleri ayırt etmek için (CORS gerekmez)
+      'x-self-origin': `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host}`,
+    },
     body: body.length && req.method !== 'GET' && req.method !== 'HEAD' ? body : undefined,
   });
   const out = await proxySupabase(request, url.pathname.slice(3), process.env);
