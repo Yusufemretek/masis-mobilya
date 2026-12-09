@@ -389,3 +389,8 @@ button.bar-col:hover { background: var(--surface-2); }
 .wa-progress { height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; margin-bottom: 16px; }
 .wa-progress > div { height: 100%; background: #1f9d55; transition: width .2s; }
 .row.wa-current { background: var(--accent-soft); }
+
+/* Tedarikçi: gider formundaki borç kutusu */
+.supplier-box { padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); }
+.supplier-box .check { align-items: flex-start; }
+.num.muted { color: var(--muted); }

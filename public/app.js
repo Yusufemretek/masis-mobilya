@@ -45,7 +45,7 @@ const PAY_METHODS = ['Nakit', 'Kredi Kartı', 'Havale/EFT', 'Çek', 'Senet'];
 const DELIVERY = ['Bekliyor', 'Hazırlanıyor', 'Teslim Edildi'];
 const CATS = {
   gelir: ['Satış', 'Tahsilat', 'Diğer Gelir'],
-  gider: ['Ürün Alımı', 'Kira', 'Personel Maaşı', 'Nakliye', 'Elektrik/Su/Doğalgaz', 'Vergi/SGK', 'Reklam', 'Bakım/Onarım', 'Diğer Gider'],
+  gider: ['Ürün Alımı', 'Tedarikçi Ödemesi', 'Kira', 'Personel Maaşı', 'Nakliye', 'Elektrik/Su/Doğalgaz', 'Vergi/SGK', 'Reklam', 'Bakım/Onarım', 'Diğer Gider'],
 };
 
 // ---------- API ----------
@@ -75,6 +75,13 @@ const ROUTES = [
   ['DELETE', '/api/transactions/:id', 'transaction_delete'],
   ['GET', '/api/report', 'report'],
   ['GET', '/api/categories', 'categories'],
+  ['GET', '/api/suppliers', 'suppliers_list'],
+  ['POST', '/api/suppliers', 'supplier_create'],
+  ['GET', '/api/suppliers/:id', 'supplier_get'],
+  ['PUT', '/api/suppliers/:id', 'supplier_update'],
+  ['DELETE', '/api/suppliers/:id', 'supplier_delete'],
+  ['POST', '/api/suppliers/:id/debts', 'supplier_debt_add'],
+  ['DELETE', '/api/supplier-debts/:id', 'supplier_debt_delete'],
   ['GET', '/api/messages', 'messages_list'],
   ['POST', '/api/messages/log', 'message_log_add'],
   ['GET', '/api/backup', 'backup'],
@@ -115,6 +122,7 @@ const ICONS = {
   users: ic('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.7-3.5 3.3-5.5 6.5-5.5s5.8 2 6.5 5.5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.8c1.9.8 3.1 2.6 3.5 5.2"/>'),
   wallet: ic('<rect x="3" y="6" width="18" height="14" rx="2"/><path d="M3 10h18M16 15h2"/><path d="M6 6V5a1 1 0 0 1 1-1h10"/>'),
   chat: ic('<path d="M21 12a8.5 8.5 0 0 1-12.6 7.4L3 21l1.6-5.2A8.5 8.5 0 1 1 21 12z"/><path d="M8.5 10h7M8.5 13.5h4.5"/>'),
+  truck: ic('<path d="M2 6h11v10H2zM13 9h4.5L21 12.5V16h-8z"/><circle cx="6.5" cy="17.5" r="1.8"/><circle cx="16.5" cy="17.5" r="1.8"/>'),
   settings: ic('<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>'),
 };
 
@@ -242,6 +250,12 @@ function barChart(series, current, clickable = false) {
     </${clickable ? 'button' : 'div'}>`).join('')}</div>
     <div class="legend"><span><i style="background:var(--income)"></i>Gelir</span><span><i style="background:var(--expense)"></i>Gider</span></div>`;
 }
+// Müşteri ödemesi: kasaya mı, yoksa bir tedarikçinin POS'una mı (o firmaya borcumuzdan düşer)
+const posField = (suppliers, name = 'to_supplier_id') => (suppliers.length ? `
+  <label class="field span-2"><span>Ödeme nereye alındı?</span><select name="${name}">
+    <option value="">Kasamıza (nakit / kendi POS'umuz)</option>
+    ${suppliers.map((x) => `<option value="${x.id}">${esc(x.name)} POS'u — borcumuzdan düşer${x.balance > 0.004 ? ` (borç ${fmt(x.balance)})` : ''}</option>`).join('')}
+  </select></label>` : '');
 const options = (list, selected) => list.map((v) => `<option${v === selected ? ' selected' : ''}>${esc(v)}</option>`).join('');
 const datalist = (id, list) => `<datalist id="${id}">${list.map((v) => `<option value="${esc(v)}">`).join('')}</datalist>`;
 
@@ -251,6 +265,8 @@ const common = {
   openSale: (el) => openSale(Number(el.dataset.id)),
   openCustomer: (el) => openCustomer(Number(el.dataset.id)),
   openProduct: (el) => openProduct(Number(el.dataset.id)),
+  openSupplier: (el) => openSupplier(Number(el.dataset.id)),
+  newSupplier: () => supplierForm(),
   newSale: (el) => saleForm({ customerId: el?.dataset?.customer ? Number(el.dataset.customer) : null }),
   newIncome: () => txForm({ type: 'gelir' }),
   newExpense: () => txForm({ type: 'gider' }),
@@ -298,6 +314,14 @@ async function pageDashboard() {
       <section class="card">
         <div class="card-head"><h2>Son satışlar</h2><a href="#/satislar" class="small">Tümü →</a></div>
         <div class="list">${d.recentSales.map(saleRow).join('') || '<div class="empty">Henüz satış yok.</div>'}</div>
+      </section>
+      <section class="card">
+        <div class="card-head"><h2>Tedarikçilere borcumuz${d.payable ? ` <span class="expense">${fmt(d.payable)}</span>` : ''}</h2><a href="#/tedarikciler" class="small">Tümü →</a></div>
+        <div class="list">${d.topSuppliers.map((x) => `
+          <button type="button" class="row" data-act="openSupplier" data-id="${x.id}">
+            <div class="main"><div class="title">${esc(x.name)}</div><div class="meta">${esc(x.kind)}</div></div>
+            <span class="badge bad">${fmt(x.balance)}</span>
+          </button>`).join('') || '<div class="empty">Tedarikçilere borç yok.</div>'}</div>
       </section>
     </div>`;
   viewActions.goUndelivered = () => { salesState.mode = 'undelivered'; location.hash = '#/satislar'; };
@@ -427,17 +451,25 @@ async function openProduct(id) {
   });
 }
 
-function stockForm(p, dir) {
+async function stockForm(p, dir) {
   const isIn = dir > 0;
+  const suppliers = isIn ? await api('/api/suppliers') : [];
   openModal({
     title: `${isIn ? 'Stok girişi' : 'Stok çıkışı'} — ${p.name}`,
     body: `
       <div class="fields cols-2">
         <label class="field"><span>Adet *</span><input name="qty" type="number" min="1" step="1" inputmode="numeric" required value="1"></label>
         <label class="field"><span>Tarih</span><input name="date" type="date" value="${todayStr()}"></label>
-        <label class="field span-2"><span>Açıklama</span><input name="reason" placeholder="${isIn ? 'Örn. Tedarikçiden mal alımı' : 'Örn. Hasarlı ürün, sergi'}"></label>
+        <label class="field span-2"><span>Açıklama</span><input name="reason" placeholder="${isIn ? 'Örn. Fatura no' : 'Örn. Hasarlı ürün, sergi'}"></label>
         ${isIn ? `
-        <label class="check span-2"><input type="checkbox" name="add_expense" id="addExp" checked> Alım tutarını gider olarak kaydet</label>
+        <label class="field span-2"><span>Alım şekli</span><select name="purchase" id="purchase">
+          <option value="pesin">Peşin ödendi — gider olarak yazılsın</option>
+          <option value="veresiye">Veresiye — tedarikçiye borç yazılsın</option>
+          <option value="yok">Para kaydı tutma (sadece stok)</option>
+        </select></label>
+        <label class="field span-2" id="supWrap"><span id="supLabel">Tedarikçi (firma / kişi)</span>
+          <input name="supplier_name" list="supList" placeholder="Listeden seçin ya da yeni ad yazın" autocomplete="off">${datalist('supList', suppliers.map((x) => x.name))}</label>
+        <label class="field span-2" id="kindWrap" hidden><span>Yeni tedarikçi — türü</span><select name="supplier_kind"><option>Şirket</option><option>Şahıs</option></select></label>
         <label class="field" id="unitWrap"><span>Birim alış fiyatı (₺)</span><input name="unit_cost" inputmode="decimal" value="${moneyInput(p.cost_price)}"></label>
         <label class="field" id="methodWrap"><span>Ödeme yöntemi</span><select name="method">${options(PAY_METHODS)}</select></label>
         <p class="hint span-2" id="expTotal"></p>` : '<p class="hint span-2">Satışlar stoktan otomatik düşer; burayı sadece satış dışı çıkışlar için kullanın.</p>'}
@@ -445,20 +477,35 @@ function stockForm(p, dir) {
     onMount: (b) => {
       if (!isIn) return;
       const upd = () => {
-        const on = $('#addExp', b).checked;
-        $('#unitWrap', b).hidden = !on; $('#methodWrap', b).hidden = !on; $('#expTotal', b).hidden = !on;
-        try { $('#expTotal', b).textContent = `Gider tutarı: ${fmt(parseMoney($('[name=unit_cost]', b).value) * Number($('[name=qty]', b).value || 0))}`; } catch { /* yazım sürüyor */ }
+        const mode = $('#purchase', b).value;
+        const name = $('[name=supplier_name]', b).value.trim();
+        const known = suppliers.find((x) => norm(x.name) === norm(name));
+        $('#supWrap', b).hidden = mode === 'yok';
+        $('#supLabel', b).textContent = mode === 'veresiye' ? 'Tedarikçi (firma / kişi) *' : 'Tedarikçi (firma / kişi) — isteğe bağlı';
+        $('#kindWrap', b).hidden = mode === 'yok' || !name || !!known;
+        $('#unitWrap', b).hidden = mode === 'yok';
+        $('#methodWrap', b).hidden = mode !== 'pesin';
+        $('#expTotal', b).hidden = mode === 'yok';
+        let total = 0;
+        try { total = parseMoney($('[name=unit_cost]', b).value) * Number($('[name=qty]', b).value || 0); } catch { /* yazım sürüyor */ }
+        $('#expTotal', b).innerHTML = mode === 'veresiye'
+          ? `${esc(name || 'Tedarikçi')} hesabına <strong>${fmt(total)}</strong> borç yazılacak${known ? ` (şu anki borç ${fmt(known.balance)})` : name ? ' — yeni tedarikçi olarak eklenecek' : ''}.`
+          : `Gider tutarı: <strong>${fmt(total)}</strong>`;
       };
-      b.addEventListener('input', upd); upd();
+      b.addEventListener('input', upd); b.addEventListener('change', upd); upd();
     },
     onSubmit: async (v) => {
       const qty = Number(v.qty);
       if (!Number.isInteger(qty) || qty <= 0) throw new Error('Adet 1 veya daha büyük olmalı.');
+      if (isIn && v.purchase === 'veresiye' && !v.supplier_name?.trim()) throw new Error('Veresiye alım için tedarikçiyi yazın.');
       await api(`/api/products/${p.id}/stock`, {
         method: 'POST',
-        body: { change: qty * dir, date: v.date, reason: v.reason, add_expense: !!v.add_expense, unit_cost: v.add_expense ? parseMoney(v.unit_cost) : undefined, method: v.method },
+        body: isIn && v.purchase !== 'yok'
+          ? { change: qty, date: v.date, reason: v.reason, purchase: v.purchase, unit_cost: parseMoney(v.unit_cost, 'Birim alış fiyatı'),
+              method: v.purchase === 'pesin' ? v.method : '', supplier_name: v.supplier_name, supplier_kind: v.supplier_kind }
+          : { change: qty * dir, date: v.date, reason: v.reason, purchase: 'yok' },
       });
-      toast(isIn ? 'Stok girişi kaydedildi' : 'Stok çıkışı kaydedildi');
+      toast(isIn ? (v.purchase === 'veresiye' ? 'Stok girişi kaydedildi, tedarikçiye borç yazıldı' : 'Stok girişi kaydedildi') : 'Stok çıkışı kaydedildi');
       refresh(); openProduct(p.id); return false;
     },
   });
@@ -605,7 +652,7 @@ async function pageSales() {
 }
 
 async function saleForm({ customerId = null } = {}) {
-  const [products, customers] = await Promise.all([api('/api/products'), api('/api/customers')]);
+  const [products, customers, suppliers] = await Promise.all([api('/api/products'), api('/api/customers'), api('/api/suppliers')]);
   products.sort((a, b) => trSort(a.name, b.name));
   customers.sort((a, b) => trSort(a.name, b.name));
   const productOpts = `<option value="">— Ürün seçin —</option>${products.map((p) =>
@@ -644,6 +691,7 @@ async function saleForm({ customerId = null } = {}) {
         <label class="field"><span>Planlanan teslim tarihi</span><input name="delivery_date" type="date"></label>
         <label class="field"><span>Şimdi alınan ödeme (₺)</span><input name="paid_amount" inputmode="decimal" placeholder="Kapora / peşinat"></label>
         <label class="field"><span>Ödeme yöntemi</span><select name="payment_method">${options(PAY_METHODS)}</select></label>
+        ${posField(suppliers)}
         <label class="check span-2"><input type="checkbox" id="paidFull"> Tamamı ödendi</label>
         <div class="totals span-2" id="totals"></div>
         <label class="field span-2"><span>Not</span><textarea name="notes" rows="2" placeholder="Renk, ölçü, montaj notu…"></textarea></label>
@@ -740,7 +788,7 @@ async function saleForm({ customerId = null } = {}) {
         new_customer: customerSel === 'new' ? { name: v.nc_name, phone: v.nc_phone, email: v.nc_email, address: v.nc_address } : null,
         date: v.date, delivery_status: v.delivery_status, delivery_date: v.delivery_date,
         discount: parseMoney(v.discount, 'İndirim'), paid_amount: parseMoney(v.paid_amount, 'Alınan ödeme'),
-        payment_method: v.payment_method, notes: v.notes, items,
+        payment_method: v.payment_method, to_supplier_id: v.to_supplier_id ? Number(v.to_supplier_id) : null, notes: v.notes, items,
       };
       const r = await api('/api/sales', { method: 'POST', body });
       toast('Satış kaydedildi');
@@ -778,7 +826,8 @@ async function openSale(id) {
       <div class="section-title">Ödemeler</div>
       <div class="mini-list">${s.payments.map((p) => `
         <div class="row">
-          <div class="main"><div class="title" style="font-weight:500">${esc(p.category)}${p.method ? ` · ${esc(p.method)}` : ''}</div><div class="meta">${fmtDate(p.date)}</div></div>
+          <div class="main"><div class="title" style="font-weight:500">${esc(p.category)}${p.method ? ` · ${esc(p.method)}` : ''}</div>
+            <div class="meta">${fmtDate(p.date)}${p.pos_supplier ? ` · <span class="badge warn">${esc(p.pos_supplier)} POS'u</span>` : ''}</div></div>
           <strong class="num income">${fmt(p.amount)}</strong>
           <button type="button" class="icon-btn" data-act="delPay" data-id="${p.id}" aria-label="Ödemeyi sil">✕</button>
         </div>`).join('') || '<div class="empty">Henüz ödeme alınmadı.</div>'}</div>
@@ -815,7 +864,8 @@ async function openSale(id) {
   });
 }
 
-function paymentForm(s) {
+async function paymentForm(s) {
+  const suppliers = await api('/api/suppliers');
   openModal({
     title: `Ödeme al — Satış #${s.id}`,
     submitLabel: 'Ödemeyi kaydet',
@@ -826,6 +876,7 @@ function paymentForm(s) {
         <label class="field"><span>Tarih</span><input name="date" type="date" value="${todayStr()}"></label>
         <label class="field"><span>Ödeme yöntemi</span><select name="method">${options(PAY_METHODS)}</select></label>
         <label class="field"><span>Açıklama</span><input name="description" placeholder="Örn. 2. taksit"></label>
+        ${posField(suppliers)}
       </div>`,
     actions: { close: () => openSale(s.id) },
     onSubmit: async (v) => {
@@ -861,6 +912,7 @@ async function pageKasa() {
         <button class="icon-btn" data-act="next" aria-label="Sonraki ay">›</button>
       </div>
       <div class="actions">
+        <a class="btn" href="#/tedarikciler">Tedarikçiler</a>
         <button class="btn income-btn" data-act="newIncome">+ Gelir</button>
         <button class="btn expense-btn" data-act="newExpense">+ Gider</button>
       </div>
@@ -884,7 +936,7 @@ async function pageKasa() {
       <div class="list">${list.map((t) => `
         <button type="button" class="row" data-act="editTx" data-id="${t.id}">
           <div class="main">
-            <div class="title">${esc(t.category)}${t.customer_name ? ` <span class="muted small">· ${esc(t.customer_name)}</span>` : ''}</div>
+            <div class="title">${esc(t.category)}${t.customer_name ? ` <span class="muted small">· ${esc(t.customer_name)}</span>` : ''}${t.payee ? ` <span class="muted small">· ${esc(t.payee)}</span>` : ''}</div>
             <div class="meta">${fmtDate(t.date)}${t.method ? ` · ${esc(t.method)}` : ''}${t.description ? ` · ${esc(t.description)}` : ''}</div>
           </div>
           <strong class="num ${t.type === 'gelir' ? 'income' : 'expense'}">${t.type === 'gelir' ? '+' : '−'}${fmt(t.amount)}</strong>
@@ -896,12 +948,23 @@ async function pageKasa() {
   viewActions.editTx = (el) => txForm(list.find((t) => t.id === Number(el.dataset.id)));
 }
 
-async function txForm(t) {
+async function txForm(t, { after } = {}) {
   const existing = !!t.id;
   const type = t.type;
-  const used = await api('/api/categories');
+  const [used, suppliers] = await Promise.all([api('/api/categories'), type === 'gider' ? api('/api/suppliers') : []]);
   const cats = [...new Set([...CATS[type], ...used[type]])];
   const defaultDate = !existing && kasaState.month !== thisMonth() && currentPath() === 'kasa' ? `${kasaState.month}-01` : todayStr();
+  const done = () => { refresh(); if (after) { after(); return false; } return undefined; };
+  if (t.linked_id) {
+    openModal({
+      title: 'Tedarikçi ödemesi (otomatik)',
+      body: `<p style="margin-top:0">Müşteri ödemesi <strong>${esc(t.payee)}</strong> POS'undan çekildiği için otomatik oluşturuldu: <strong>${fmt(t.amount)}</strong>, ${fmtDate(t.date)}.</p>
+        <p class="hint">${esc(t.description)}</p>
+        <p class="hint">Değiştirmek ya da silmek için ilgili satıştaki ödemeyi düzenleyin; bu kayıt da birlikte değişir.</p>`,
+      foot: '<button type="button" class="btn primary" data-act="close">Kapat</button>',
+    });
+    return;
+  }
   openModal({
     title: `${existing ? 'Kaydı düzenle' : type === 'gelir' ? 'Yeni gelir' : 'Yeni gider'}`,
     body: `
@@ -909,25 +972,211 @@ async function txForm(t) {
       <div class="fields cols-2">
         <label class="field"><span>Tutar (₺) *</span><input name="amount" inputmode="decimal" value="${moneyInput(t.amount)}" placeholder="0"></label>
         <label class="field"><span>Tarih</span><input name="date" type="date" value="${esc(t.date || defaultDate)}"></label>
+        ${type === 'gider' ? `
+        <label class="field span-2"><span>Kime ödendi? (şirket veya şahıs adı)</span>
+          <input name="payee" list="payeeList" value="${esc(t.payee)}" placeholder="Örn. Bellona Bayi, Hasan Bey" autocomplete="off">${datalist('payeeList', suppliers.map((x) => x.name))}</label>
+        <div class="span-2 supplier-box" id="supBox" hidden></div>` : ''}
         <label class="field"><span>Kategori</span><input name="category" list="txCats" value="${esc(t.category || cats[0])}">${datalist('txCats', cats)}</label>
         <label class="field"><span>Ödeme yöntemi</span><select name="method"><option value="">—</option>${options(PAY_METHODS, t.method)}</select></label>
-        <label class="field span-2"><span>Açıklama</span><input name="description" value="${esc(t.description)}" placeholder="${type === 'gider' ? 'Örn. Kasım kirası' : 'Örn. Eski ürün satışı'}"></label>
+        <label class="field span-2"><span>Açıklama</span><input name="description" value="${esc(t.description)}" placeholder="${type === 'gider' ? 'Örn. Kasım kirası, fatura no' : 'Örn. Eski ürün satışı'}"></label>
       </div>`,
     foot: `${existing ? '<button type="button" class="btn danger" data-act="del">Sil</button><span class="spacer"></span>' : ''}
            <button type="button" class="btn" data-act="close">Vazgeç</button><button type="submit" class="btn primary">Kaydet</button>`,
+    onMount: (b) => {
+      if (type !== 'gider') return;
+      const box = $('#supBox', b);
+      const payee = $('[name=payee]', b);
+      let shownFor;
+      const sync = () => {
+        const name = payee.value.trim();
+        const match = suppliers.find((x) => norm(x.name) === norm(name));
+        const key = match ? `s${match.id}` : name ? 'new' : '';
+        if (key === shownFor) return;
+        shownFor = key;
+        box.hidden = !key;
+        if (match) {
+          const checked = t.supplier_id === match.id ? t.debt_payment : match.balance > 0.004;
+          box.innerHTML = `<label class="check"><input type="checkbox" name="debt_payment" id="debtPay"${checked ? ' checked' : ''}>
+            <span><strong>${esc(match.name)}</strong> hesabındaki borcumuzdan düşülsün <span class="muted">(şu anki borç ${fmt(match.balance)})</span></span></label>
+            <p class="hint" style="margin:4px 0 0">Peşin mal alımı ya da borçla ilgisi olmayan bir ödemeyse işareti kaldırın.</p>`;
+          const syncCat = () => { if ($('#debtPay', b).checked && ['', ...CATS.gider.slice(0, 1)].includes($('[name=category]', b).value)) $('[name=category]', b).value = 'Tedarikçi Ödemesi'; };
+          $('#debtPay', b).addEventListener('change', syncCat); syncCat();
+        } else if (name) {
+          box.innerHTML = `<p class="hint" style="margin:0">Tedarikçi listesinde yok; sadece ad olarak kaydedilir.
+            Bu firmaya/kişiye borç takibi yapacaksanız: <button type="button" class="btn sm" data-act="addSup" data-kind="Şirket">Şirket olarak ekle</button>
+            <button type="button" class="btn sm" data-act="addSup" data-kind="Şahıs">Şahıs olarak ekle</button></p>`;
+        }
+      };
+      payee.addEventListener('input', sync); payee.addEventListener('change', sync); sync();
+      modalCtx.actions.addSup = async (el) => {
+        const name = payee.value.trim();
+        const r = await api('/api/suppliers', { method: 'POST', body: { name, kind: el.dataset.kind } });
+        suppliers.push({ id: r.id, name, kind: el.dataset.kind, balance: 0 });
+        shownFor = undefined; sync();
+        toast(`${name} tedarikçi olarak eklendi`);
+      };
+    },
     actions: {
       del: async () => {
         if (!confirm('Bu kayıt silinsin mi?')) return;
         await api(`/api/transactions/${t.id}`, { method: 'DELETE' });
-        closeModal(); toast('Kayıt silindi'); refresh();
+        closeModal(); toast('Kayıt silindi'); done();
       },
     },
     onSubmit: async (v) => {
       const body = { ...v, type, amount: parseMoney(v.amount) };
+      if (type === 'gider') {
+        const match = suppliers.find((x) => norm(x.name) === norm(v.payee?.trim()));
+        body.supplier_id = match?.id ?? null;
+        body.debt_payment = !!(match && v.debt_payment);
+      }
       if (existing) await api(`/api/transactions/${t.id}`, { method: 'PUT', body });
       else await api('/api/transactions', { method: 'POST', body });
       toast(existing ? 'Kayıt güncellendi' : type === 'gelir' ? 'Gelir eklendi' : 'Gider eklendi');
-      refresh();
+      return done();
+    },
+  });
+}
+
+// =====================================================================
+// TEDARİKÇİLER (CARİ)
+// =====================================================================
+const supplierState = { q: '', debtOnly: false };
+
+function balanceBadge(b) {
+  if (b > 0.004) return `<span class="badge bad">Borç ${fmt(b)}</span>`;
+  if (b < -0.004) return `<span class="badge ok">Fazla ödeme ${fmt(-b)}</span>`;
+  return '<span class="meta">Borç yok</span>';
+}
+
+async function pageSuppliers() {
+  const list = await api('/api/suppliers');
+  const total = list.reduce((a, x) => a + Math.max(0, x.balance), 0);
+  view.innerHTML = `
+    <div class="page-head">
+      <div><h1>Tedarikçiler</h1><div class="muted small">${list.length} firma / kişi · Toplam borcumuz <strong class="expense">${fmt(total)}</strong></div></div>
+      <div class="actions"><button class="btn primary" data-act="newSupplier">+ Tedarikçi ekle</button></div>
+    </div>
+    <div class="toolbar"><input class="search" type="search" id="supSearch" placeholder="Firma / kişi adı veya telefon ara…" value="${esc(supplierState.q)}"></div>
+    <div class="chips" style="margin-bottom:12px">
+      <button class="chip${!supplierState.debtOnly ? ' active' : ''}" data-act="debt" data-v="0">Tümü</button>
+      <button class="chip${supplierState.debtOnly ? ' active' : ''}" data-act="debt" data-v="1">Borcumuz olanlar</button>
+    </div>
+    <section class="card"><div class="list" id="supList"></div></section>
+    <p class="hint">Mal alırken stok girişinde <strong>Veresiye</strong> seçerseniz borç buraya yazılır. Ödemeler (gider, ya da müşteri kartının firmanın POS'undan çekilmesi) borçtan düşer.</p>`;
+  const renderList = () => {
+    const q = norm(supplierState.q);
+    const items = list.filter((x) => (!q || norm(`${x.name} ${x.phone}`).includes(q)) && (!supplierState.debtOnly || x.balance > 0.004));
+    $('#supList').innerHTML = items.map((x) => `
+      <button type="button" class="row" data-act="openSupplier" data-id="${x.id}">
+        <div class="avatar">${esc(initials(x.name))}</div>
+        <div class="main"><div class="title">${esc(x.name)}</div><div class="meta">${esc(x.kind)}${x.phone ? ` · ${esc(x.phone)}` : ''}${x.last_date ? ` · Son işlem ${fmtDate(x.last_date)}` : ''}</div></div>
+        <div class="end">${balanceBadge(x.balance)}</div>
+      </button>`).join('') || `<div class="empty">${list.length ? 'Aramaya uygun kayıt yok.' : 'Henüz tedarikçi yok. Mal aldığınız firmaları ve kişileri ekleyin.'}</div>`;
+  };
+  renderList();
+  $('#supSearch').addEventListener('input', (e) => { supplierState.q = e.target.value; renderList(); });
+  viewActions.debt = (el) => {
+    supplierState.debtOnly = el.dataset.v === '1';
+    $$('.chip', view).forEach((c) => c.classList.toggle('active', c === el));
+    renderList();
+  };
+}
+
+async function openSupplier(id) {
+  const x = await api(`/api/suppliers/${id}`);
+  const tel = x.phone.replace(/[^\d+]/g, '');
+  const row = (h) => {
+    if (h.kind === 'borc') {
+      return `<div class="row">
+        <div class="main"><div class="title" style="font-weight:500">Veresiye alım</div><div class="meta">${fmtDate(h.date)}${h.description ? ` · ${esc(h.description)}` : ''}</div></div>
+        <strong class="num expense">+${fmt(h.amount)}</strong>
+        <button type="button" class="icon-btn" data-act="delDebt" data-id="${h.id}" aria-label="Borç kaydını sil">✕</button>
+      </div>`;
+    }
+    const pos = h.linked_id ? 'Müşteri kartı (POS)' : h.kind === 'odeme' ? 'Ödeme' : 'Peşin alım';
+    return `<button type="button" class="row" data-act="editTx" data-id="${h.id}">
+      <div class="main"><div class="title" style="font-weight:500">${pos}${h.method ? ` · ${esc(h.method)}` : ''}</div>
+        <div class="meta">${fmtDate(h.date)}${h.description ? ` · ${esc(h.description)}` : ''}${h.kind === 'pesin' ? ' · borcu etkilemez' : ''}</div></div>
+      <strong class="num ${h.kind === 'odeme' ? 'income' : 'muted'}">${h.kind === 'odeme' ? '−' : ''}${fmt(h.amount)}</strong>
+    </button>`;
+  };
+  openModal({
+    title: x.name,
+    body: `
+      <div class="stats" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:12px">
+        ${stat('Veresiye alım', fmt(x.total_debt))}
+        ${stat('Ödenen', fmt(x.total_paid), 'income')}
+        ${stat(x.balance < -0.004 ? 'Fazla ödeme' : 'Kalan borç', fmt(Math.abs(x.balance)), x.balance > 0.004 ? 'expense' : '')}
+      </div>
+      <div class="detail-grid">
+        <div><div class="label">Tür</div><div class="val">${esc(x.kind)}</div></div>
+        <div><div class="label">Telefon</div><div class="val">${x.phone ? `<a href="tel:${esc(tel)}">${esc(x.phone)}</a>` : '—'}</div></div>
+        ${x.notes ? `<div style="grid-column:1/-1"><div class="label">Not</div><div class="val" style="white-space:pre-wrap;font-weight:400">${esc(x.notes)}</div></div>` : ''}
+      </div>
+      <div style="display:flex;gap:8px;margin-top:14px">
+        <button type="button" class="btn expense-btn" style="flex:1" data-act="addDebt">+ Veresiye alım / borç</button>
+        <button type="button" class="btn income-btn" style="flex:1" data-act="pay">Ödeme yap</button>
+      </div>
+      <div class="section-title">Hesap hareketleri</div>
+      <div class="mini-list list">${x.history.map(row).join('') || '<div class="empty">Henüz hareket yok.</div>'}</div>`,
+    foot: `<button type="button" class="btn danger" data-act="del">Sil</button><span class="spacer"></span>
+           <button type="button" class="btn" data-act="edit">Düzenle</button>
+           <button type="button" class="btn primary" data-act="close">Kapat</button>`,
+    actions: {
+      edit: () => supplierForm(x),
+      addDebt: () => supplierDebtForm(x),
+      pay: () => txForm({ type: 'gider', payee: x.name, supplier_id: x.id, debt_payment: true, category: 'Tedarikçi Ödemesi',
+        amount: x.balance > 0.004 ? x.balance : undefined }, { after: () => openSupplier(x.id) }),
+      editTx: (el) => txForm(x.history.find((h) => h.kind !== 'borc' && h.id === Number(el.dataset.id)), { after: () => openSupplier(x.id) }),
+      delDebt: async (el) => {
+        if (!confirm('Bu borç kaydı silinsin mi?')) return;
+        await api(`/api/supplier-debts/${el.dataset.id}`, { method: 'DELETE' });
+        toast('Borç kaydı silindi'); refresh(); openSupplier(x.id);
+      },
+      del: async () => {
+        if (!confirm(`"${x.name}" silinsin mi?`)) return;
+        await api(`/api/suppliers/${x.id}`, { method: 'DELETE' });
+        closeModal(); toast('Tedarikçi silindi'); refresh();
+      },
+    },
+  });
+}
+
+function supplierForm(x = null) {
+  openModal({
+    title: x ? 'Tedarikçiyi düzenle' : 'Yeni tedarikçi',
+    body: `<div class="fields cols-2">
+      <label class="field span-2"><span>Firma / kişi adı *</span><input name="name" value="${esc(x?.name)}" autocomplete="off" placeholder="Örn. Bellona Bayi, Ahmet Usta"></label>
+      <label class="field"><span>Tür</span><select name="kind">${options(['Şirket', 'Şahıs'], x?.kind || 'Şirket')}</select></label>
+      <label class="field"><span>Telefon</span><input name="phone" type="tel" inputmode="tel" value="${esc(x?.phone)}"></label>
+      <label class="field span-2"><span>Not</span><textarea name="notes" rows="2" placeholder="IBAN, vergi no, yetkili kişi…">${esc(x?.notes)}</textarea></label>
+    </div>`,
+    actions: x ? { close: () => openSupplier(x.id) } : {},
+    onSubmit: async (v) => {
+      if (!v.name.trim()) throw new Error('Firma / kişi adını yazın.');
+      if (x) await api(`/api/suppliers/${x.id}`, { method: 'PUT', body: v });
+      const id = x ? x.id : (await api('/api/suppliers', { method: 'POST', body: v })).id;
+      toast(x ? 'Tedarikçi güncellendi' : 'Tedarikçi eklendi');
+      refresh(); openSupplier(id); return false;
+    },
+  });
+}
+
+function supplierDebtForm(x) {
+  openModal({
+    title: `Veresiye alım — ${x.name}`,
+    submitLabel: 'Borç yaz',
+    body: `<p class="muted" style="margin-top:0">Stok girişi yapmadan borç yazmak için (fatura, eski borç vb.). Ürün aldıysanız stok girişinde "Veresiye" seçmeniz yeterli.</p>
+      <div class="fields cols-2">
+        <label class="field"><span>Tutar (₺) *</span><input name="amount" inputmode="decimal"></label>
+        <label class="field"><span>Tarih</span><input name="date" type="date" value="${todayStr()}"></label>
+        <label class="field span-2"><span>Açıklama</span><input name="description" placeholder="Örn. Fatura no, alınan ürünler"></label>
+      </div>`,
+    actions: { close: () => openSupplier(x.id) },
+    onSubmit: async (v) => {
+      await api(`/api/suppliers/${x.id}/debts`, { method: 'POST', body: { ...v, amount: parseMoney(v.amount) } });
+      toast('Borç yazıldı'); refresh(); openSupplier(x.id); return false;
     },
   });
 }
@@ -1220,7 +1469,7 @@ async function pageSettings() {
   };
 }
 
-const PAGES = { '': pageDashboard, stok: pageStock, satislar: pageSales, musteriler: pageCustomers, kasa: pageKasa, mesaj: pageMessages, ayarlar: pageSettings };
+const PAGES = { '': pageDashboard, tedarikciler: pageSuppliers, stok: pageStock, satislar: pageSales, musteriler: pageCustomers, kasa: pageKasa, mesaj: pageMessages, ayarlar: pageSettings };
 
 // =====================================================================
 // GİRİŞ
@@ -1274,7 +1523,7 @@ function showApp() {
   $('#auth').hidden = true;
   $('#shell').hidden = false;
   const link = (n) => `<a href="#/${n.path}" data-path="${n.path}">${ICONS[n.icon]}<span>${n.label}</span></a>`;
-  $('#nav').innerHTML = [...NAV, { path: 'mesaj', label: 'WhatsApp', icon: 'chat' }, { path: 'ayarlar', label: 'Ayarlar', icon: 'settings' }].map(link).join('');
+  $('#nav').innerHTML = [...NAV, { path: 'tedarikciler', label: 'Tedarikçiler', icon: 'truck' }, { path: 'mesaj', label: 'WhatsApp', icon: 'chat' }, { path: 'ayarlar', label: 'Ayarlar', icon: 'settings' }].map(link).join('');
   $('#tabbar').innerHTML = NAV.map(link).join('');
   view.innerHTML = '';
   router();
