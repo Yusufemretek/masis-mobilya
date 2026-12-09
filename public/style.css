@@ -390,7 +390,6 @@ button.bar-col:hover { background: var(--surface-2); }
 .wa-progress > div { height: 100%; background: #1f9d55; transition: width .2s; }
 .row.wa-current { background: var(--accent-soft); }
 
-/* Tedarikçi: gider formundaki borç kutusu */
-.supplier-box { padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); }
-.supplier-box .check { align-items: flex-start; }
+/* Gider: ödenmemiş kısım ipucu */
+.payee-hint { margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); color: var(--text); }
 .num.muted { color: var(--muted); }
