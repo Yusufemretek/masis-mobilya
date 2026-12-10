@@ -420,6 +420,15 @@ button.bar-col:hover { background: var(--surface-2); }
 .slip-foot p { margin: 12px 0 0; font-size: 11px; color: #444; text-align: center; }
 
 .print-area { display: none; }
+/* Yazıcı istasyonu */
+.btn.small { min-height: 32px; padding: 0 10px; font-size: 13px; text-decoration: none; }
+a.btn { text-decoration: none; }
+.station-state { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 16px; }
+.station-state.bad { color: var(--expense); }
+.dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
+.dot.ok { background: var(--income); box-shadow: 0 0 0 4px var(--income-soft); }
+.dot.bad { background: var(--expense); }
+
 @media print {
   @page { margin: 12mm; }
   html:has(.has-print), body.has-print { background: #fff; }

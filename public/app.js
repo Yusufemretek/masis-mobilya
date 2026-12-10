@@ -83,6 +83,10 @@ const ROUTES = [
   ['POST', '/api/messages/log', 'message_log_add'],
   ['GET', '/api/shop', 'shop_get'],
   ['PUT', '/api/shop', 'shop_save'],
+  ['GET', '/api/print-jobs', 'print_list'],
+  ['POST', '/api/print-jobs', 'print_enqueue'],
+  ['POST', '/api/print-jobs/next', 'print_claim'],
+  ['PUT', '/api/print-jobs/:id', 'print_done'],
   ['GET', '/api/backup', 'backup'],
 ].map(([m, pattern, fn]) => [m, new RegExp('^' + pattern.replace(':id', '(\\d+)') + '$'), fn]);
 
@@ -202,6 +206,7 @@ $('#modalForm').addEventListener('click', async (e) => {
 // ---------- Yönlendirme ----------
 const view = $('#view');
 let viewActions = {};
+let pageCleanup = null; // sayfadan çıkarken çalışır (ör. yazıcı istasyonunun kuyruk kontrolünü durdurur)
 
 view.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-act]');
@@ -219,6 +224,7 @@ async function router() {
   const page = PAGES[path] ? path : '';
   for (const a of $$('#nav a, #tabbar a')) a.classList.toggle('active', a.dataset.path === page);
   viewActions = {};
+  pageCleanup?.(); pageCleanup = null;
   if (!view.children.length) view.innerHTML = '<div class="loading">Yükleniyor…</div>';
   try {
     await PAGES[page]();
@@ -957,20 +963,32 @@ function slipHtml(s, c, shop) {
     </article>`;
 }
 
-async function openSlip(id) {
+async function loadSlip(id) {
   const s = await api(`/api/sales/${id}`);
   const [c, shop] = await Promise.all([
     s.customer_id ? api(`/api/customers/${s.customer_id}`) : {},
     api('/api/shop').catch(() => ({})), // mağaza bilgisi alınamazsa fiş yalnızca mağaza adıyla çıkar
   ]);
-  const html = slipHtml(s, c, shop);
+  return { s, c, shop, html: slipHtml(s, c, shop), title: `Siparis-Fisi-${s.id}${c.name ? `-${c.name.trim().replace(/[\s/\\:*?"<>|]+/g, '-')}` : ''}` };
+}
+
+// Fişi dükkandaki yazıcı istasyonunun kuyruğuna gönderir (telefondan, evden vb.)
+async function sendToShop(saleId) {
+  const r = await api('/api/print-jobs', { method: 'POST', body: { sale_id: saleId } });
+  if (r.station.online) toast('Fiş dükkandaki yazıcıya gönderildi');
+  else modalError('Fiş sıraya alındı, ama dükkandaki yazıcı istasyonu şu an kapalı görünüyor. Açıldığında (1 gün içinde) yazdırılır.');
+}
+
+async function openSlip(id) {
+  const { s, shop, html, title } = await loadSlip(id);
   openModal({
     title: `Sipariş fişi #${s.id}`,
     body: `${shop.phone || shop.address ? '' : '<p class="hint" style="margin-top:0">Fişte mağaza adresi ve telefonu çıksın isterseniz Ayarlar → Mağaza bilgileri bölümünü doldurun.</p>'}${html}`,
     foot: `<button type="button" class="btn" data-act="back">Satışa dön</button><span class="spacer"></span>
+           <button type="button" class="btn" data-act="shop">Dükkanda yazdır</button>
            <button type="button" class="btn primary" data-act="print">Yazdır / PDF</button>`,
-    onMount: () => setPrint(html, `Siparis-Fisi-${s.id}${c.name ? `-${c.name.trim().replace(/[\s/\\:*?"<>|]+/g, '-')}` : ''}`),
-    actions: { print: () => window.print(), back: () => openSale(s.id) },
+    onMount: () => setPrint(html, title),
+    actions: { print: () => window.print(), shop: () => sendToShop(s.id), back: () => openSale(s.id) },
   });
 }
 
@@ -1409,8 +1427,9 @@ async function waHistory() {
 // AYARLAR
 // =====================================================================
 async function pageSettings() {
-  let shop = null, shopError = '';
+  let shop = null, shopError = '', station = null;
   try { shop = await api('/api/shop'); } catch (err) { if (err instanceof AuthError) throw err; shopError = err.message; }
+  try { station = (await api('/api/print-jobs')).station; } catch (err) { if (err instanceof AuthError) throw err; }
   view.innerHTML = `
     <div class="page-head"><h1>Ayarlar</h1></div>
     <div class="two-col">
@@ -1425,6 +1444,22 @@ async function pageSettings() {
           ${shopError ? `<p class="form-error" style="margin:0">${esc(shopError)}</p>` : ''}
           <button class="btn primary" type="submit"${shop ? '' : ' disabled'}>Kaydet</button>
         </form>
+      </section>
+      <section class="card card-pad">
+        <h2 style="margin-bottom:8px">Dükkandaki yazıcı</h2>
+        <p class="muted" style="margin-top:0">Sipariş fişini telefondan "Dükkanda yazdır" ile göndermek için dükkandaki bilgisayarda yazıcı istasyonu açık durmalı.</p>
+        <p style="margin-top:0">${station ? (station.online ? '<span class="badge ok">İstasyon açık</span>' : `<span class="badge">İstasyon kapalı</span>${station.last_seen ? ` <span class="muted small">son görülme ${timeOf(station.last_seen)}</span>` : ''}`) : '<span class="badge">Kurulmadı</span>'}</p>
+        <details class="small">
+          <summary>Dükkan bilgisayarına kurulum (bir kez)</summary>
+          <ol style="padding-left:18px">
+            <li>Windows'ta <strong>Ayarlar → Yazıcılar ve tarayıcılar</strong>: "Varsayılan yazıcımı Windows yönetsin" kapalı olsun, fiş yazıcısını <strong>varsayılan</strong> yapın.</li>
+            <li>Masaüstünde sağ tık → <strong>Yeni → Kısayol</strong>, konum olarak aşağıdakini yapıştırın, adını "Masis Yazıcı" koyun.</li>
+            <li>Kısayolu açıp giriş yapın. Bu pencere açık kaldıkça fişler pencere sormadan yazdırılır.</li>
+            <li>İsterseniz kısayolu <strong>Win+R → shell:startup</strong> klasörüne de kopyalayın; bilgisayar açılınca kendiliğinden başlar.</li>
+          </ol>
+          <textarea readonly rows="4" style="width:100%;font-family:monospace;font-size:12px" onclick="this.select()">${esc(stationShortcut())}</textarea>
+        </details>
+        <a class="btn" href="#/yazici" style="margin-top:10px">Bu bilgisayarı yazıcı istasyonu yap</a>
       </section>
       <section class="card card-pad">
         <h2 style="margin-bottom:12px">Şifre değiştir</h2>
@@ -1478,7 +1513,100 @@ async function pageSettings() {
   };
 }
 
-const PAGES = { '': pageDashboard, stok: pageStock, satislar: pageSales, musteriler: pageCustomers, kasa: pageKasa, mesaj: pageMessages, ayarlar: pageSettings };
+// =====================================================================
+// YAZICI İSTASYONU (dükkandaki bilgisayarda açık durur)
+// =====================================================================
+// Kuyruğu birkaç saniyede bir kontrol eder, gelen fişi yazdırır. Chrome --kiosk-printing ile açılırsa
+// yazdırma penceresi çıkmaz, fiş doğrudan varsayılan yazıcıya gider.
+const PRINT_STATUS = {
+  bekliyor: ['Sırada', ''], yazdiriliyor: ['Yazdırılıyor', 'warn'], yazdirildi: ['Yazdırıldı', 'ok'],
+  hata: ['Hata', 'bad'], iptal: ['Süresi geçti', ''],
+};
+const stationUrl = () => `${location.origin}${location.pathname}#/yazici`;
+const stationShortcut = () => `"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" --kiosk-printing --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --user-data-dir="C:\\MasisYazici" --app=${stationUrl()}`;
+const timeOf = (ts) => (ts ? new Date(ts).toLocaleString('tr-TR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
+
+function printJobRow(j) {
+  const [label, cls] = PRINT_STATUS[j.status] || [j.status, ''];
+  return `<div class="row">
+    <div class="main"><div class="title">${esc(j.customer_name || 'Perakende')} <span class="muted small">Satış #${j.sale_id}</span></div>
+      <div class="meta">${timeOf(j.created_at)}${j.requested_by ? ` · ${esc(j.requested_by)}` : ''}${j.error ? ` · ${esc(j.error)}` : ''}</div></div>
+    <span class="badge ${cls}">${label}</span>
+    ${j.status === 'yazdirildi' || j.status === 'hata' || j.status === 'iptal' ? `<button type="button" class="btn small" data-act="reprint" data-sale="${j.sale_id}">Tekrar</button>` : ''}
+  </div>`;
+}
+
+async function pageStation() {
+  view.innerHTML = `
+    <div class="page-head">
+      <div><h1>Yazıcı istasyonu</h1><div class="muted small">Bu pencere açık kaldıkça uzaktan gönderilen sipariş fişleri buradaki yazıcıdan çıkar.</div></div>
+    </div>
+    <div class="two-col">
+      <section class="card card-pad">
+        <div id="stState" class="station-state">Başlatılıyor…</div>
+        <p class="muted small" style="margin-bottom:0">Bilgisayar uyku moduna geçerse veya bu pencere kapanırsa fişler sırada bekler, pencere tekrar açılınca yazdırılır (1 gün içinde).</p>
+      </section>
+      <section class="card">
+        <div class="card-head"><h2>Son gönderilen fişler</h2></div>
+        <div class="list" id="stJobs"><div class="empty">Yükleniyor…</div></div>
+      </section>
+    </div>`;
+
+  let stopped = false, busy = false, timer = null, wake = null;
+  const state = (html, cls = '') => { const el = $('#stState'); if (el) { el.className = `station-state ${cls}`; el.innerHTML = html; } };
+  const keepAwake = async () => {
+    try { if (!stopped && document.visibilityState === 'visible' && !wake) { wake = await navigator.wakeLock?.request('screen'); wake?.addEventListener('release', () => { wake = null; }); } } catch { /* desteklenmiyor */ }
+  };
+  document.addEventListener('visibilitychange', keepAwake);
+  keepAwake();
+
+  async function printJob(job) {
+    try {
+      const { html, title } = await loadSlip(job.sale_id);
+      state(`Yazdırılıyor: Satış #${job.sale_id}…`, 'busy');
+      setPrint(html, title);
+      await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 50)));
+      window.print(); // --kiosk-printing ile pencere açmadan varsayılan yazıcıya gönderir
+      clearPrint();
+      await api(`/api/print-jobs/${job.id}`, { method: 'PUT', body: { ok: true } });
+    } catch (err) {
+      clearPrint();
+      if (err instanceof AuthError) throw err;
+      await api(`/api/print-jobs/${job.id}`, { method: 'PUT', body: { ok: false, error: err.message } });
+    }
+  }
+
+  async function tick() {
+    if (stopped || busy) return;
+    if (!$('#stJobs')) { stop(); return; } // sayfa başka bir görünümle değiştiyse arka planda yazdırmaya devam etme
+    busy = true;
+    try {
+      let job;
+      while (!stopped && (job = await api('/api/print-jobs/next', { method: 'POST' }))) await printJob(job);
+      const d = await api('/api/print-jobs');
+      if (stopped) return;
+      $('#stJobs').innerHTML = d.jobs.map(printJobRow).join('') || '<div class="empty">Henüz fiş gönderilmedi.</div>';
+      state(`<span class="dot ok"></span> Çalışıyor — son kontrol ${new Date().toLocaleTimeString('tr-TR')}`, 'ok');
+    } catch (err) {
+      if (err instanceof AuthError) { stop(); return; } // giriş ekranı açıldı; tekrar girilince sayfa yeniden başlar
+      state(`<span class="dot bad"></span> ${esc(err.message)} Tekrar denenecek…`, 'bad');
+    } finally {
+      busy = false;
+      if (!stopped) timer = setTimeout(tick, 5000);
+    }
+  }
+  function stop() {
+    stopped = true;
+    clearTimeout(timer);
+    document.removeEventListener('visibilitychange', keepAwake);
+    wake?.release().catch(() => {});
+  }
+  pageCleanup = stop;
+  viewActions.reprint = async (el) => { await api('/api/print-jobs', { method: 'POST', body: { sale_id: Number(el.dataset.sale) } }); clearTimeout(timer); tick(); };
+  tick();
+}
+
+const PAGES = { '': pageDashboard, stok: pageStock, satislar: pageSales, musteriler: pageCustomers, kasa: pageKasa, mesaj: pageMessages, ayarlar: pageSettings, yazici: pageStation };
 
 // =====================================================================
 // GİRİŞ
