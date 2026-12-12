@@ -42,9 +42,11 @@ const trSort = (a, b) => a.localeCompare(b, 'tr', { sensitivity: 'base' });
 const norm = (s) => String(s ?? '').toLocaleLowerCase('tr');
 
 const PAY_METHODS = ['Nakit', 'Kredi Kartı', 'Havale/EFT', 'Çek', 'Senet'];
+const TAKSIT = 'Elden Taksit'; // yalnızca satışta: kalan tutar aylık taksitlere bölünür
+const SALE_METHODS = [...PAY_METHODS, TAKSIT];
 const DELIVERY = ['Bekliyor', 'Hazırlanıyor', 'Teslim Edildi'];
 const CATS = {
-  gelir: ['Satış', 'Tahsilat', 'Diğer Gelir'],
+  gelir: ['Satış', 'Tahsilat', 'Taksit', 'Diğer Gelir'],
   gider: ['Ürün Alımı', 'Kira', 'Personel Maaşı', 'Nakliye', 'Elektrik/Su/Doğalgaz', 'Vergi/SGK', 'Reklam', 'Bakım/Onarım', 'Diğer Gider'],
 };
 
@@ -69,6 +71,8 @@ const ROUTES = [
   ['PUT', '/api/sales/:id', 'sale_update'],
   ['DELETE', '/api/sales/:id', 'sale_delete'],
   ['POST', '/api/sales/:id/payments', 'sale_payment_add'],
+  ['POST', '/api/installments/:id/pay', 'installment_pay'],
+  ['POST', '/api/installments/:id/unpay', 'installment_unpay'],
   ['GET', '/api/transactions', 'transactions_list'],
   ['POST', '/api/transactions', 'transaction_create'],
   ['PUT', '/api/transactions/:id', 'transaction_update'],
@@ -302,6 +306,70 @@ function colorSummary(p) {
 }
 const datalist = (id, list) => `<datalist id="${id}">${list.map((v) => `<option value="${esc(v)}">`).join('')}</datalist>`;
 
+// ---------- Elden taksit ----------
+// Kalan tutarı taksitlere böler (tam lira; kuruş farkı son taksitte) — veritabanındaki hesapla aynı
+function splitInstallments(rest, n) {
+  if (!(n >= 1) || !(rest > 0)) return [];
+  const base = rest >= n ? Math.floor(rest / n) : round2(rest / n);
+  return Array.from({ length: n }, (_, i) => (i === n - 1 ? round2(rest - base * (n - 1)) : base));
+}
+const addMonths = (dateStr, k) => {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const last = new Date(y, m - 1 + k + 1, 0).getDate();
+  const t = new Date(y, m - 1 + k, Math.min(d, last));
+  return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+};
+const daysFromToday = (dateStr) => Math.round((new Date(`${dateStr}T00:00`) - new Date(`${todayStr()}T00:00`)) / 864e5);
+function dueBadge(i) {
+  if (i.paid) return `<span class="badge ok">Ödendi ${fmtDate(i.paid_date)}</span>`;
+  const n = daysFromToday(i.due_date);
+  if (n < 0) return `<span class="badge bad">${-n} gün gecikti</span>`;
+  if (n === 0) return '<span class="badge warn">Bugün</span>';
+  return n <= 7 ? `<span class="badge warn">${n} gün kaldı</span>` : '';
+}
+// back: ödeme sonrası açılacak pencere ("customer:5", "sale:12")
+function installmentRow(i, { back = '', showCustomer = false, showSale = false } = {}) {
+  const label = `${i.no}/${i.count}. taksit`;
+  return `
+    <div class="row inst-row${i.paid ? ' inst-paid' : ''}">
+      <div class="main">
+        <div class="title" style="font-weight:500">${showCustomer ? `${esc(i.customer_name || 'Müşteri')} · ` : ''}${label}${showSale ? ` <a href="#" class="small" data-act="openSale" data-id="${i.sale_id}">Satış #${i.sale_id}</a>` : ''}</div>
+        <div class="meta">Vade ${fmtDate(i.due_date)} ${dueBadge(i)}${i.paid && Math.abs(i.paid_amount - i.amount) > 0.004 ? ` · ödenen ${fmt(i.paid_amount)}` : ''}</div>
+      </div>
+      <strong class="num">${fmt(i.amount)}</strong>
+      ${i.paid
+        ? `<button type="button" class="btn small-btn" data-act="unpayInst" data-id="${i.id}" data-back="${back}" data-label="${esc(label)}">Geri al</button>`
+        : `<button type="button" class="btn income-btn small-btn" data-act="payInst" data-id="${i.id}" data-back="${back}" data-label="${esc(label)}" data-amount="${i.amount}" data-who="${esc(i.customer_name || '')}">Ödendi</button>`}
+    </div>`;
+}
+function reopen(back) {
+  const [kind, id] = (back || '').split(':');
+  if (kind === 'customer') return openCustomer(Number(id));
+  if (kind === 'sale') return openSale(Number(id));
+  closeModal();
+  return undefined;
+}
+function installmentPayForm(el) {
+  const { id, back, label, amount, who } = el.dataset;
+  openModal({
+    title: `${label} ödendi${who ? ` — ${who}` : ''}`,
+    submitLabel: 'Ödendi olarak kaydet',
+    body: `
+      <div class="fields cols-2">
+        <label class="field"><span>Alınan tutar (₺)</span><input name="amount" inputmode="decimal" value="${moneyInput(Number(amount))}"></label>
+        <label class="field"><span>Tarih</span><input name="date" type="date" value="${todayStr()}"></label>
+        <label class="field span-2"><span>Ödeme yöntemi</span><select name="method">${options(PAY_METHODS, 'Nakit')}</select></label>
+      </div>
+      <p class="hint">Gelir-Gider'e “Taksit” geliri olarak yazılır ve müşterinin kalan borcundan düşer.</p>`,
+    actions: { close: () => reopen(back) },
+    onSubmit: async (v) => {
+      await api(`/api/installments/${id}/pay`, { method: 'POST', body: { amount: parseMoney(v.amount, 'Tutar'), date: v.date, method: v.method } });
+      toast(`${label} ödendi olarak kaydedildi`);
+      refresh(); reopen(back); return false;
+    },
+  });
+}
+
 // ---------- Ortak işlemler (her yerden çağrılabilir) ----------
 const common = {
   close: closeModal,
@@ -314,6 +382,12 @@ const common = {
   newExpense: () => txForm({ type: 'gider' }),
   newProduct: () => productForm(),
   newCustomer: () => customerForm(),
+  payInst: (el) => installmentPayForm(el),
+  unpayInst: async (el) => {
+    if (!confirm(`${el.dataset.label} ödemesi geri alınsın mı? Tahsilat kaydı silinir.`)) return;
+    await api(`/api/installments/${el.dataset.id}/unpay`, { method: 'POST' });
+    toast('Taksit ödemesi geri alındı'); refresh(); reopen(el.dataset.back);
+  },
 };
 
 // =====================================================================
@@ -341,6 +415,10 @@ async function pageDashboard() {
         <div class="card-head"><h2>Son 12 ay</h2><a href="#/kasa" class="small">Detay →</a></div>
         <div class="card-pad" style="padding-top:0">${barChart(r.series, r.month)}</div>
       </section>
+      ${d.dueInstallments?.length ? `<section class="card">
+        <div class="card-head"><h2>Taksitler</h2><span class="muted small">Geciken ve 7 gün içinde gelenler</span></div>
+        <div class="list">${d.dueInstallments.map((i) => installmentRow(i, { showCustomer: true })).join('')}</div>
+      </section>` : ''}
       <section class="card">
         <div class="card-head"><h2>Teslimat bekleyenler</h2><a href="#/satislar" class="small" data-act="goUndelivered">Tümü →</a></div>
         <div class="list">${d.pendingDeliveries.map(saleRow).join('') || '<div class="empty">Bekleyen teslimat yok.</div>'}</div>
@@ -605,7 +683,7 @@ async function stockForm(p, dir) {
 // =====================================================================
 // MÜŞTERİLER
 // =====================================================================
-const customerState = { q: '', debtOnly: false };
+const customerState = { q: '', filter: '' };
 
 async function pageCustomers() {
   const list = await api('/api/customers');
@@ -618,15 +696,16 @@ async function pageCustomers() {
     </div>
     <div class="toolbar"><input class="search" type="search" id="custSearch" placeholder="İsim, telefon veya adres ara…" value="${esc(customerState.q)}"></div>
     <div class="chips" style="margin-bottom:12px">
-      <button class="chip${!customerState.debtOnly ? ' active' : ''}" data-act="debt" data-v="0">Tümü</button>
-      <button class="chip${customerState.debtOnly ? ' active' : ''}" data-act="debt" data-v="1">Borcu olanlar</button>
+      ${[['', 'Tümü'], ['debt', 'Borcu olanlar'], ['inst', 'Taksitli']].map(([v, l]) => `<button class="chip${customerState.filter === v ? ' active' : ''}" data-act="debt" data-v="${v}">${l}</button>`).join('')}
     </div>
     <section class="card"><div class="list" id="custList"></div></section>`;
   const renderList = () => {
     const q = norm(customerState.q);
     const items = list.filter((c) =>
       (!q || norm(`${c.name} ${c.phone} ${c.address} ${c.email}`).includes(q)) &&
-      (!customerState.debtOnly || c.total_sales - c.total_paid > 0.004));
+      (customerState.filter !== 'debt' || c.total_sales - c.total_paid > 0.004) &&
+      (customerState.filter !== 'inst' || c.next_installment));
+    if (customerState.filter === 'inst') items.sort((a, b) => a.next_installment.localeCompare(b.next_installment));
     $('#custList').innerHTML = items.map((c) => {
       const debt = round2(c.total_sales - c.total_paid);
       return `<button type="button" class="row" data-act="openCustomer" data-id="${c.id}">
@@ -634,6 +713,8 @@ async function pageCustomers() {
         <div class="main"><div class="title">${esc(c.name)}</div><div class="meta">${esc(c.phone) || '—'}${c.address ? ` · ${esc(c.address)}` : ''}</div></div>
         <div class="end">
           ${debt > 0.004 ? `<span class="badge bad">Borç ${fmt(debt)}</span>` : `<span class="meta">${c.sale_count} satış</span>`}
+          ${c.overdue_installments > 0 ? `<div class="meta"><span class="badge bad">${c.overdue_installments} taksit gecikti</span></div>`
+            : c.next_installment ? `<div class="meta">Taksit ${fmtDate(c.next_installment)}</div>` : ''}
         </div>
       </button>`;
     }).join('') || `<div class="empty">${list.length ? 'Aramaya uygun müşteri yok.' : 'Henüz müşteri yok.'}</div>`;
@@ -641,7 +722,7 @@ async function pageCustomers() {
   renderList();
   $('#custSearch').addEventListener('input', (e) => { customerState.q = e.target.value; renderList(); });
   viewActions.debt = (el) => {
-    customerState.debtOnly = el.dataset.v === '1';
+    customerState.filter = el.dataset.v;
     $$('.chip', view).forEach((c) => c.classList.toggle('active', c === el));
     renderList();
   };
@@ -693,6 +774,13 @@ async function openCustomer(id) {
         <a class="btn" style="flex:1" href="tel:${esc(tel)}">Ara</a>
         ${wa ? `<a class="btn" style="flex:1" href="https://wa.me/${esc(wa)}" target="_blank" rel="noopener">WhatsApp</a>` : ''}
       </div>` : ''}
+      ${(() => {
+        const open = c.installments.filter((i) => !i.paid);
+        if (!c.installments.length) return '';
+        const paidN = c.installments.length - open.length;
+        return `<div class="section-title">Taksitler <span class="muted small">(${paidN}/${c.installments.length} ödendi · kalan ${fmt(open.reduce((a, i) => a + i.amount, 0))})</span></div>
+          <div class="mini-list list">${c.installments.map((i) => installmentRow(i, { back: `customer:${c.id}`, showSale: new Set(c.installments.map((x) => x.sale_id)).size > 1 })).join('')}</div>`;
+      })()}
       <div class="section-title">Satışlar (${c.sales.length})</div>
       <div class="mini-list list">${c.sales.map(saleRow).join('') || '<div class="empty">Bu müşteriye ait satış yok.</div>'}</div>`,
     foot: `<button type="button" class="btn danger" data-act="del">Sil</button><span class="spacer"></span>
@@ -783,14 +871,23 @@ async function saleForm({ customerId = null } = {}) {
         <label class="field"><span>İndirim (₺)</span><input name="discount" inputmode="decimal" placeholder="0"></label>
         <label class="field"><span>Planlanan teslim tarihi</span><input name="delivery_date" type="date"></label>
         <label class="field"><span>Şimdi alınan ödeme (₺)</span><input name="paid_amount" inputmode="decimal" placeholder="Kapora / peşinat"></label>
-        <label class="field"><span>Ödeme yöntemi</span><select name="payment_method">${options(PAY_METHODS)}</select></label>
+        <label class="field"><span>Ödeme şekli</span><select name="payment_method">${options(SALE_METHODS)}</select></label>
         ${posField(payees)}
-        <label class="check span-2"><input type="checkbox" id="paidFull"> Tamamı ödendi</label>
+        <div class="fields cols-2 span-2 taksit-box" id="taksitBox" hidden>
+          <label class="field"><span>Taksit sayısı *</span><input name="inst_count" type="number" min="1" max="60" step="1" inputmode="numeric" placeholder="Örn. 6"></label>
+          <label class="field"><span>İlk taksit tarihi</span><input name="inst_first" type="date"></label>
+          <label class="field span-2"><span>Peşinat nasıl alındı?</span><select name="pesinat_method">${options(PAY_METHODS, 'Nakit')}</select></label>
+          <div class="span-2 taksit-plan" id="taksitPlan"></div>
+        </div>
+        <label class="check span-2" id="paidFullWrap"><input type="checkbox" id="paidFull"> Tamamı ödendi</label>
         <div class="totals span-2" id="totals"></div>
         <label class="field span-2"><span>Not</span><textarea name="notes" rows="2" placeholder="Ölçü, montaj notu…"></textarea></label>
       </div>`,
     onMount: (b) => {
       bindPosField(b, $('[name=payment_method]', b));
+      const isTaksit = () => $('[name=payment_method]', b).value === TAKSIT;
+      let firstTouched = false;
+      $('[name=inst_first]', b).addEventListener('input', () => { firstTouched = true; });
       const custSel = $('#custSel', b);
       const syncCust = () => { $('#newCust', b).hidden = custSel.value !== 'new'; };
       custSel.addEventListener('change', syncCust); syncCust();
@@ -811,8 +908,23 @@ async function saleForm({ customerId = null } = {}) {
         let disc = 0; let paid = 0;
         try { disc = parseMoney($('[name=discount]', b).value); } catch { /* */ }
         const total = round2(sub - disc);
+        const taksit = isTaksit();
+        $('#taksitBox', b).hidden = !taksit;
+        $('#paidFullWrap', b).hidden = taksit;
+        $('[name=paid_amount]', b).closest('label').querySelector('span').textContent = taksit ? 'Peşinat (₺)' : 'Şimdi alınan ödeme (₺)';
+        if (taksit) $('#paidFull', b).checked = false;
         if ($('#paidFull', b).checked) $('[name=paid_amount]', b).value = moneyInput(total);
         try { paid = parseMoney($('[name=paid_amount]', b).value); } catch { /* */ }
+        if (taksit) {
+          const saleDate = $('[name=date]', b).value || todayStr();
+          if (!firstTouched || !$('[name=inst_first]', b).value) $('[name=inst_first]', b).value = addMonths(saleDate, 1);
+          const n = Number($('[name=inst_count]', b).value || 0);
+          const parts = splitInstallments(round2(total - paid), n);
+          const first = $('[name=inst_first]', b).value;
+          $('#taksitPlan', b).innerHTML = !parts.length ? '<p class="hint" style="margin:0">Taksit sayısını yazın; aylık ödeme burada hesaplanır.</p>'
+            : `<div class="taksit-monthly">Aylık <strong>${fmt(parts[0])}</strong> × ${n} ay</div>
+               <div class="taksit-list">${parts.map((a, i) => `<div><span>${i + 1}. taksit · ${fmtDate(addMonths(first, i))}</span><span class="num">${fmt(a)}</span></div>`).join('')}</div>`;
+        }
         $('#totals', b).innerHTML = `
           <div><span>Ara toplam</span><span class="num">${fmt(sub)}</span></div>
           ${disc ? `<div><span>İndirim</span><span class="num">−${fmt(disc)}</span></div>` : ''}
@@ -885,12 +997,21 @@ async function saleForm({ customerId = null } = {}) {
         const same = customers.find((c) => digits(c.phone) && digits(c.phone) === digits(v.nc_phone));
         if (same && confirm(`Bu telefonla kayıtlı müşteri var: ${same.name}.\n\nSatış bu müşteriye yazılsın mı? (İptal: yeni müşteri olarak kaydedilir)`)) customerSel = String(same.id);
       }
+      let installments = null;
+      let method = v.payment_method;
+      if (method === TAKSIT) {
+        const n = Number(v.inst_count);
+        if (!Number.isInteger(n) || n < 1 || n > 60) throw new Error('Taksit sayısını yazın (1–60).');
+        installments = { count: n, first_date: v.inst_first };
+        method = v.pesinat_method;
+      }
       const body = {
+        installments,
         customer_id: customerSel !== 'new' ? Number(customerSel) : null,
         new_customer: customerSel === 'new' ? { name: v.nc_name, phone: v.nc_phone, email: v.nc_email, address: v.nc_address } : null,
         date: v.date, delivery_status: v.delivery_status, delivery_date: v.delivery_date,
         discount: parseMoney(v.discount, 'İndirim'), paid_amount: parseMoney(v.paid_amount, 'Alınan ödeme'),
-        payment_method: v.payment_method, pos_payee_id: posPayee(v), notes: v.notes, items,
+        payment_method: method, pos_payee_id: installments ? null : posPayee(v), notes: v.notes, items,
       };
       const r = await api('/api/sales', { method: 'POST', body });
       toast('Satış kaydedildi');
@@ -925,6 +1046,8 @@ async function openSale(id) {
         <div><span>Ödenen</span><span class="num income">${fmt(s.paid)}</span></div>
         <div><span>Kalan</span><span class="num ${s.remaining > 0.004 ? 'expense' : ''}">${fmt(Math.max(0, s.remaining))}</span></div>
       </div>
+      ${s.installments.length ? `<div class="section-title">Taksitler <span class="muted small">(${s.installments.filter((i) => i.paid).length}/${s.installments.length} ödendi)</span></div>
+      <div class="mini-list list">${s.installments.map((i) => installmentRow(i, { back: `sale:${s.id}` })).join('')}</div>` : ''}
       <div class="section-title">Ödemeler</div>
       <div class="mini-list">${s.payments.map((p) => `
         <div class="row">
@@ -998,6 +1121,10 @@ function slipHtml(s, c, shop) {
         ${s.payments.map((p) => `<div><span>Ödeme ${fmtDate(p.date)}${p.method ? ` (${esc(p.method)})` : ''}</span><span>${m(p.amount)}</span></div>`).join('')}
         <div class="slip-grand"><span>Kalan</span><span>${m(Math.max(0, s.remaining))}</span></div>
       </section>
+      ${s.installments?.length ? `<section class="slip-note"><strong>Taksit planı (elden)</strong>
+        <table class="slip-items"><thead><tr><th>Taksit</th><th>Vade</th><th>Tutar</th><th>Durum</th></tr></thead>
+        <tbody>${s.installments.map((i) => `<tr><td>${i.no}/${i.count}</td><td>${fmtDate(i.due_date)}</td><td>${m(i.amount)}</td><td>${i.paid ? `Ödendi ${fmtDate(i.paid_date)}` : ''}</td></tr>`).join('')}</tbody></table>
+      </section>` : ''}
       ${s.notes ? `<section class="slip-note"><strong>Not</strong><div class="slip-pre">${esc(s.notes)}</div></section>` : ''}
       ${shop.slip_note ? `<section class="slip-note slip-pre">${esc(shop.slip_note)}</section>` : ''}
       <footer class="slip-foot">

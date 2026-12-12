@@ -438,3 +438,17 @@ a.btn { text-decoration: none; }
   .slip-items thead { display: table-header-group; }
   .slip-items tr, .slip-totals, .slip-foot { break-inside: avoid; }
 }
+
+/* ---------- Elden taksit ---------- */
+.small-btn { padding: 6px 12px; min-height: 0; font-size: 13px; flex-shrink: 0; }
+.inst-row { align-items: center; }
+.inst-row .meta .badge { margin-left: 4px; }
+.inst-paid .title, .inst-paid > .num { color: var(--muted); }
+.taksit-box { padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); }
+.taksit-monthly { font-size: 15px; margin-bottom: 6px; }
+.taksit-monthly strong { font-size: 18px; color: var(--accent-strong); }
+.taksit-list { display: grid; gap: 2px; max-height: 180px; overflow-y: auto; font-size: 13px; color: var(--muted); }
+.taksit-list div { display: flex; justify-content: space-between; gap: 8px; }
+/* Renk alanı ürün satırının en altında, tam genişlikte */
+.item-row .it-color-wrap { grid-column: 1 / -1; order: 10; }
+.inst-row .meta { white-space: normal; overflow: visible; }
