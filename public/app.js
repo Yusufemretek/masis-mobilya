@@ -309,7 +309,6 @@ const common = {
   openCustomer: (el) => openCustomer(Number(el.dataset.id)),
   openProduct: (el) => openProduct(Number(el.dataset.id)),
   openPayee: (el) => openPayee(Number(el.dataset.id)),
-  newWholesaler: () => payeeForm(),
   newSale: (el) => saleForm({ customerId: el?.dataset?.customer ? Number(el.dataset.customer) : null }),
   newIncome: () => txForm({ type: 'gelir' }),
   newExpense: () => txForm({ type: 'gider' }),
@@ -1190,8 +1189,8 @@ async function openPayee(id) {
       <div class="section-title">${x.wholesaler ? 'Alımlar ve giderler' : 'Giderler'}</div>
       <div class="mini-list list">${x.expenses.map((e) => `
         <button type="button" class="row" data-act="editTx" data-id="${e.id}">
-          <div class="main"><div class="title" style="font-weight:500">${esc(e.category)}</div>
-            <div class="meta">${fmtDate(e.date)}${e.description ? ` · ${esc(e.description)}` : ''}${e.paid_at_entry < e.amount - 0.004 ? ` · girişte ödenen ${fmt(e.paid_at_entry)}` : ''}</div></div>
+          <div class="main"><div class="title" style="font-weight:500">${esc(e.description || e.category)}</div>
+            <div class="meta">${fmtDate(e.date)}${e.description ? ` · ${esc(e.category)}` : ''}${e.paid_at_entry < e.amount - 0.004 ? ` · girişte ödenen ${fmt(e.paid_at_entry)}` : ''}</div></div>
           <strong class="num expense">${fmt(e.amount)}</strong>
         </button>`).join('') || '<div class="empty">Gider yok.</div>'}</div>
       <div class="section-title">Sonradan yapılan ödemeler</div>
@@ -1204,12 +1203,14 @@ async function openPayee(id) {
             : `<button type="button" class="icon-btn" data-act="delPay" data-id="${pp.id}" aria-label="Ödemeyi sil">✕</button>`}
         </div>`).join('') || '<div class="empty">Henüz ödeme yok.</div>'}</div>`,
     foot: `<button type="button" class="btn" data-act="editPayee">Düzenle</button><span class="spacer"></span>
+           ${x.wholesaler ? '<button type="button" class="btn expense-btn" data-act="buy">+ Alım ekle</button>' : ''}
            ${x.balance > 0.004 ? '<button type="button" class="btn income-btn" data-act="pay">Kalan borca ödeme yap</button>' : ''}
            <button type="button" class="btn primary" data-act="close">Kapat</button>`,
     actions: {
       editTx: (el) => txForm(x.expenses.find((e) => e.id === Number(el.dataset.id)), { after: () => openPayee(x.id) }),
       pay: () => payeePayForm(x),
       editPayee: () => payeeForm(x),
+      buy: () => purchaseForm({ payee: x.name, after: () => openPayee(x.id) }),
       delPay: async (el) => {
         if (!confirm('Bu ödeme kaydı silinsin mi?')) return;
         await api(`/api/payee-payments/${el.dataset.id}`, { method: 'DELETE' });
@@ -1250,7 +1251,7 @@ async function pageWholesalers() {
   view.innerHTML = `
     <div class="page-head">
       <div><h1>Toptancılar</h1><div class="muted small">${list.length} toptancı · Toplam borcumuz <strong class="${debt > 0.004 ? 'expense' : ''}">${fmt(debt)}</strong></div></div>
-      <div class="actions"><button class="btn primary" data-act="newWholesaler">+ Toptancı ekle</button></div>
+      <div class="actions"><button class="btn expense-btn" data-act="newPurchase">+ Alım ekle</button></div>
     </div>
     <div class="toolbar"><input class="search" type="search" id="wsSearch" placeholder="Toptancı adı, telefon ara…" value="${esc(wholesaleState.q)}"></div>
     <div class="chips" style="margin-bottom:12px">
@@ -1258,7 +1259,7 @@ async function pageWholesalers() {
       <button class="chip${wholesaleState.debtOnly ? ' active' : ''}" data-act="debt" data-v="1">Borcumuz olanlar</button>
     </div>
     <section class="card"><div class="list" id="wsList"></div></section>
-    <p class="hint">Stok girişinde “Hangi toptancıdan alındı?” alanına yazılan yer buraya otomatik eklenir. Ödenmeyen kısım o toptancıya olan borca yazılır.</p>`;
+    <p class="hint">“Alım ekle” ile toptancıdan ne aldığınızı ve kaça aldığınızı yazın; Gelir-Gider'e “Ürün Alımı” gideri olarak geçer. Ödenmeyen kısım o toptancıya olan borca yazılır. Stok girişinde yazılan toptancılar da buraya eklenir.</p>`;
   const renderList = () => {
     const q = norm(wholesaleState.q);
     const items = list.filter((x) => (!q || norm(`${x.name} ${x.phone} ${x.address}`).includes(q)) && (!wholesaleState.debtOnly || x.balance > 0.004));
@@ -1268,15 +1269,54 @@ async function pageWholesalers() {
         <div class="main"><div class="title">${esc(x.name)}</div>
           <div class="meta">${x.phone ? `${esc(x.phone)} · ` : ''}Alım ${fmt(x.total_purchase)}${x.last_date ? ` · Son ${fmtDate(x.last_date)}` : ''}</div></div>
         <div class="end">${x.balance > 0.004 ? `<span class="badge bad">Borç ${fmt(x.balance)}</span>` : '<span class="badge ok">Borç yok</span>'}</div>
-      </button>`).join('') || `<div class="empty">${list.length ? 'Aramaya uygun toptancı yok.' : 'Henüz toptancı yok. “Toptancı ekle” ile ya da stok girişinde toptancı adı yazarak başlayın.'}</div>`;
+      </button>`).join('') || `<div class="empty">${list.length ? 'Aramaya uygun toptancı yok.' : 'Henüz toptancı yok. “Alım ekle” ile ilk alımı yazdığınızda toptancı buraya eklenir.'}</div>`;
   };
   renderList();
   $('#wsSearch').addEventListener('input', (e) => { wholesaleState.q = e.target.value; renderList(); });
+  viewActions.newPurchase = () => purchaseForm();
   viewActions.debt = (el) => {
     wholesaleState.debtOnly = el.dataset.v === '1';
     $$('.chip', view).forEach((c) => c.classList.toggle('active', c === el));
     renderList();
   };
+}
+
+// Toptancıdan alım: ne alındı, kaça alındı → "Ürün Alımı" gideri
+async function purchaseForm({ payee = '', after = null } = {}) {
+  const payees = await api('/api/payees');
+  openModal({
+    title: payee ? `Alım ekle — ${payee}` : 'Toptancıdan alım',
+    submitLabel: 'Alımı kaydet',
+    body: `
+      <div class="fields cols-2">
+        ${payeeFields(payees, { payee }, { wholesale: true })}
+        <label class="field span-2"><span>Ne alındı? *</span><input name="description" required placeholder="Örn. 2 takım Chester koltuk, 1 yatak odası"></label>
+        <label class="field"><span>Tutar (₺) *</span><input name="amount" inputmode="decimal" placeholder="0"></label>
+        <label class="field"><span>Tarih</span><input name="date" type="date" value="${todayStr()}"></label>
+        <label class="field"><span>Ödeme yöntemi</span><select name="method">${options(PAY_METHODS)}</select></label>
+      </div>
+      <p class="hint">Gider olarak yazılır. Ürünlerin stoğa girmesi için Stok sayfasından “Stok girişi” yapın.</p>`,
+    onMount: (b) => {
+      bindPayeeFields(b, payees, () => parseMoney($('[name=amount]', b).value));
+      // Sıra: toptancı, ne alındı, tutar… ödeme durumu en sonda
+      for (const el of [$('[name=pay_status]', b).closest('label'), $('.paid-wrap', b), $('.payee-hint', b)]) el.style.order = 1;
+      if (!payee) $('[name=payee]', b).focus();
+    },
+    onSubmit: async (v) => {
+      if (!v.payee?.trim()) throw new Error('Toptancının adını yazın.');
+      if (!v.description?.trim()) throw new Error('Ne alındığını yazın.');
+      const amount = parseMoney(v.amount, 'Tutar');
+      if (amount <= 0) throw new Error('Tutarı yazın.');
+      await api('/api/transactions', { method: 'POST', body: {
+        type: 'gider', category: 'Ürün Alımı', wholesaler: true, amount, date: v.date, method: v.method,
+        description: v.description.trim(), ...payeeBody(v, amount),
+      } });
+      toast('Alım gider olarak kaydedildi');
+      refresh();
+      if (after) { after(); return false; }
+      return undefined;
+    },
+  });
 }
 
 // Toptancı / gider ismi ekle-düzenle

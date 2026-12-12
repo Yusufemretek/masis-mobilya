@@ -819,6 +819,10 @@ begin
     payee := masis.str(b->>'payee', 200);
     sid := masis.payee_resolve(payee);
     if sid is not null then select name into payee from masis.suppliers where id = sid; end if;
+    -- Ürün alımı yazılan yer toptancılara eklenir
+    if sid is not null and (cat = 'Ürün Alımı' or masis.bool(b->>'wholesaler')) then
+      update masis.suppliers set wholesaler = true where id = sid;
+    end if;
   end if;
   return jsonb_build_object('type', t, 'amount', amt, 'category', case when cat = '' then 'Diğer' else cat end,
     'date', masis.date(b->>'date'), 'method', masis.str(b->>'method', 50), 'description', masis.str(b->>'description', 500),
