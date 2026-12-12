@@ -77,6 +77,9 @@ const ROUTES = [
   ['GET', '/api/categories', 'categories'],
   ['GET', '/api/payees', 'payees_list'],
   ['GET', '/api/payees/:id', 'payee_get'],
+  ['POST', '/api/payees', 'payee_save'],
+  ['PUT', '/api/payees/:id', 'payee_save'],
+  ['DELETE', '/api/payees/:id', 'payee_delete'],
   ['POST', '/api/payees/:id/payments', 'payee_payment_add'],
   ['DELETE', '/api/payee-payments/:id', 'payee_payment_delete'],
   ['GET', '/api/messages', 'messages_list'],
@@ -124,6 +127,7 @@ const ICONS = {
   sale: ic('<path d="M6 2h12v20l-3-2-3 2-3-2-3 2z"/><path d="M9 7h6M9 11h6M9 15h4"/>'),
   users: ic('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.7-3.5 3.3-5.5 6.5-5.5s5.8 2 6.5 5.5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.8c1.9.8 3.1 2.6 3.5 5.2"/>'),
   wallet: ic('<rect x="3" y="6" width="18" height="14" rx="2"/><path d="M3 10h18M16 15h2"/><path d="M6 6V5a1 1 0 0 1 1-1h10"/>'),
+  truck: ic('<path d="M2 6h11v10H2zM13 9h4l4 4v3h-8z"/><circle cx="6" cy="17.5" r="1.8"/><circle cx="17" cy="17.5" r="1.8"/>'),
   chat: ic('<path d="M21 12a8.5 8.5 0 0 1-12.6 7.4L3 21l1.6-5.2A8.5 8.5 0 1 1 21 12z"/><path d="M8.5 10h7M8.5 13.5h4.5"/>'),
   settings: ic('<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>'),
 };
@@ -288,6 +292,14 @@ function bindPosField(root, methodSel) {
 }
 const posPayee = (v) => (v.pos_payee_id ? Number(v.pos_payee_id) : null);
 const options = (list, selected) => list.map((v) => `<option${v === selected ? ' selected' : ''}>${esc(v)}</option>`).join('');
+// Koltuk takımları (ve renkli stoğu olan ürünler) için renk sorulur
+const needsColor = (p) => /koltuk|kanepe|chester/.test(norm(`${p.category} ${p.name}`)) || (p.colors?.length ?? 0) > 0;
+// "Gri 2 · Bej 1" — renk yazılmamış adet varsa sonuna eklenir
+function colorSummary(p) {
+  if (!p.colors?.length) return '';
+  const rest = p.quantity - p.colors.reduce((a, c) => a + c.quantity, 0);
+  return [...p.colors.filter((c) => c.quantity !== 0).map((c) => `${esc(c.color)} ${c.quantity}`), ...(rest ? [`renksiz ${rest}`] : [])].join(' · ');
+}
 const datalist = (id, list) => `<datalist id="${id}">${list.map((v) => `<option value="${esc(v)}">`).join('')}</datalist>`;
 
 // ---------- Ortak işlemler (her yerden çağrılabilir) ----------
@@ -297,6 +309,7 @@ const common = {
   openCustomer: (el) => openCustomer(Number(el.dataset.id)),
   openProduct: (el) => openProduct(Number(el.dataset.id)),
   openPayee: (el) => openPayee(Number(el.dataset.id)),
+  newWholesaler: () => payeeForm(),
   newSale: (el) => saleForm({ customerId: el?.dataset?.customer ? Number(el.dataset.customer) : null }),
   newIncome: () => txForm({ type: 'gelir' }),
   newExpense: () => txForm({ type: 'gider' }),
@@ -371,9 +384,9 @@ async function pageStock() {
   view.innerHTML = `
     <div class="page-head">
       <div><h1>Stok</h1><div class="muted small">${productsCache.length} ürün · ${units} adet · Değer ${fmt(value)}</div></div>
-      <div class="actions"><button class="btn primary" data-act="newProduct">+ Ürün ekle</button></div>
+      <div class="actions"><a class="btn" href="#/toptancilar">Toptancılar</a><button class="btn primary" data-act="newProduct">+ Ürün ekle</button></div>
     </div>
-    <div class="toolbar"><input class="search" type="search" id="stockSearch" placeholder="Ürün adı, kod veya kategori ara…" value="${esc(stockState.q)}"></div>
+    <div class="toolbar"><input class="search" type="search" id="stockSearch" placeholder="Ürün adı, kod, kategori veya renk ara…" value="${esc(stockState.q)}"></div>
     <div class="chips" style="margin-bottom:12px">
       ${['', ...cats, '__low'].map((c) => `<button class="chip${stockState.cat === c ? ' active' : ''}" data-act="cat" data-cat="${esc(c)}">${c === '' ? 'Tümü' : c === '__low' ? 'Kritik stok' : esc(c)}</button>`).join('')}
     </div>
@@ -381,7 +394,7 @@ async function pageStock() {
   const renderList = () => {
     const q = norm(stockState.q);
     const items = productsCache.filter((p) =>
-      (!q || norm(`${p.name} ${p.code} ${p.category}`).includes(q)) &&
+      (!q || norm(`${p.name} ${p.code} ${p.category} ${(p.colors || []).map((c) => c.color).join(' ')}`).includes(q)) &&
       (stockState.cat === '' || (stockState.cat === '__low' ? p.quantity <= p.min_quantity : p.category === stockState.cat)));
     items.sort((a, b) => trSort(a.name, b.name));
     $('#stockList').innerHTML = items.map((p) => `
@@ -389,6 +402,7 @@ async function pageStock() {
         <div class="main">
           <div class="title">${esc(p.name)}</div>
           <div class="meta">${[p.category, p.code].filter(Boolean).map(esc).join(' · ') || '—'}</div>
+          ${p.colors?.length ? `<div class="meta">Renkler: ${colorSummary(p)}</div>` : ''}
         </div>
         <div class="end">
           <div class="num"><strong>${fmt(p.sale_price)}</strong></div>
@@ -418,12 +432,22 @@ async function productForm(p = null) {
         <label class="field"><span>Satış fiyatı (₺)</span><input name="sale_price" inputmode="decimal" value="${moneyInput(p?.sale_price)}"></label>
         <label class="field"><span>${p ? 'Stok adedi (sayım)' : 'Başlangıç stoku'}</span><input name="quantity" type="number" step="1" inputmode="numeric" value="${p?.quantity ?? 0}"></label>
         <label class="field"><span>Kritik stok seviyesi</span><input name="min_quantity" type="number" step="1" min="0" inputmode="numeric" value="${p?.min_quantity ?? 1}"></label>
-        <label class="field span-2"><span>Not</span><textarea name="notes" placeholder="Renk, ölçü, tedarikçi…">${esc(p?.notes)}</textarea></label>
+        ${p ? '' : '<label class="field span-2 color-field" hidden><span>Başlangıç stoğunun rengi</span><input name="color" placeholder="Örn. Antrasit, Krem"></label>'}
+        <label class="field span-2"><span>Not</span><textarea name="notes" placeholder="Ölçü, kumaş, tedarikçi…">${esc(p?.notes)}</textarea></label>
       </div>
+      ${p ? '' : '<p class="hint color-hint" hidden>Farklı renkler varsa ürünü bir renkle ekleyin, diğer renkleri ürün detayındaki “Stok girişi” ile girin.</p>'}
       ${p ? '<p class="hint">Mal girişi veya çıkışı için ürün detayındaki “Stok girişi / çıkışı” butonlarını kullanın. Buradaki adet değişikliği “sayım düzeltmesi” olarak kaydedilir.</p>' : ''}`,
+    onMount: (b) => {
+      if (p) return;
+      const upd = () => {
+        const show = needsColor({ name: $('[name=name]', b).value, category: $('[name=category]', b).value });
+        $('.color-field', b).hidden = !show; $('.color-hint', b).hidden = !show;
+      };
+      b.addEventListener('input', upd); upd();
+    },
     onSubmit: async (v) => {
       const body = {
-        name: v.name, category: v.category, code: v.code, notes: v.notes,
+        name: v.name, category: v.category, code: v.code, notes: v.notes, color: v.color?.trim() || '',
         cost_price: parseMoney(v.cost_price, 'Alış fiyatı'), sale_price: parseMoney(v.sale_price, 'Satış fiyatı'),
         quantity: Number(v.quantity || 0), min_quantity: Number(v.min_quantity || 0),
       };
@@ -438,6 +462,7 @@ async function productForm(p = null) {
 
 async function openProduct(id) {
   const p = await api(`/api/products/${id}`);
+  p.colors ??= [];
   const margin = p.sale_price && p.cost_price ? Math.round(((p.sale_price - p.cost_price) / p.sale_price) * 100) : null;
   openModal({
     title: p.name,
@@ -448,6 +473,11 @@ async function openProduct(id) {
         ${stat('Alış fiyatı', fmt(p.cost_price))}
         ${stat('Kâr marjı', margin === null ? '—' : `%${margin}`)}
       </div>
+      ${p.colors.length ? `<div class="section-title" style="margin-top:0">Renklere göre stok</div>
+      <div class="chips" style="margin-bottom:12px">${p.colors.map((c) => `<span class="chip">${esc(c.color)} <strong>${c.quantity}</strong></span>`).join('')}${(() => {
+        const rest = p.quantity - p.colors.reduce((a, c) => a + c.quantity, 0);
+        return rest ? `<span class="chip">Renk yazılmamış <strong>${rest}</strong></span>` : '';
+      })()}</div>` : ''}
       <div class="detail-grid">
         <div><div class="label">Kategori</div><div class="val">${esc(p.category) || '—'}</div></div>
         <div><div class="label">Kod</div><div class="val">${esc(p.code) || '—'}</div></div>
@@ -462,7 +492,7 @@ async function openProduct(id) {
       <div class="section-title">Stok hareketleri</div>
       <div class="mini-list">${p.movements.map((m) => `
         <div class="row">
-          <div class="main"><div class="title" style="font-weight:500">${esc(m.reason)}</div><div class="meta">${fmtDate(m.date)}</div></div>
+          <div class="main"><div class="title" style="font-weight:500">${esc(m.reason)}${m.color ? ` <span class="badge">${esc(m.color)}</span>` : ''}</div><div class="meta">${fmtDate(m.date)}</div></div>
           <strong class="num ${m.change > 0 ? 'income' : 'expense'}">${m.change > 0 ? '+' : ''}${m.change}</strong>
         </div>`).join('') || '<div class="empty">Hareket yok.</div>'}</div>`,
     foot: `<button type="button" class="btn danger" data-act="del">Sil</button><span class="spacer"></span>
@@ -482,12 +512,14 @@ async function openProduct(id) {
 }
 
 // Gider formlarında ortak: kime + ödendi mi
-function payeeFields(payees, t = {}) {
+function payeeFields(payees, t = {}, { wholesale = false } = {}) {
   const paid = t.paid_at_entry ?? t.amount;
   const status = !t.id ? 'tam' : paid >= t.amount - 0.004 ? 'tam' : paid > 0.004 ? 'kismen' : 'yok';
+  // Stok girişinde önce toptancılar önerilir
+  const names = wholesale ? [...payees.filter((x) => x.wholesaler), ...payees.filter((x) => !x.wholesaler)].map((x) => x.name) : payees.map((x) => x.name);
   return `
-    <label class="field span-2"><span>Kime ödendi / ödenecek? (şirket veya şahıs adı)</span>
-      <input name="payee" list="payeeList" value="${esc(t.payee)}" placeholder="Örn. Bellona Bayi, Hasan Bey" autocomplete="off">${datalist('payeeList', payees.map((x) => x.name))}</label>
+    <label class="field span-2"><span>${wholesale ? 'Hangi toptancıdan alındı?' : 'Kime ödendi / ödenecek? (şirket veya şahıs adı)'}</span>
+      <input name="payee" list="payeeList" value="${esc(t.payee)}" placeholder="${wholesale ? 'Örn. Bellona Bayi, Yıldız Toptan' : 'Örn. Bellona Bayi, Hasan Bey'}" autocomplete="off">${datalist('payeeList', names)}</label>
     <label class="field"><span>Tamamı ödendi mi?</span><select name="pay_status">
       <option value="tam"${status === 'tam' ? ' selected' : ''}>Evet, tamamı ödendi</option>
       <option value="kismen"${status === 'kismen' ? ' selected' : ''}>Bir kısmı ödendi</option>
@@ -533,13 +565,16 @@ async function stockForm(p, dir) {
       <div class="fields cols-2">
         <label class="field"><span>Adet *</span><input name="qty" type="number" min="1" step="1" inputmode="numeric" required value="1"></label>
         <label class="field"><span>Tarih</span><input name="date" type="date" value="${todayStr()}"></label>
+        ${needsColor(p) ? (isIn || !p.colors.length
+          ? `<label class="field span-2"><span>Renk</span><input name="color" list="colorList" placeholder="Örn. Antrasit, Krem, Gri" autocomplete="off">${datalist('colorList', p.colors.map((c) => c.color))}</label>`
+          : `<label class="field span-2"><span>Renk</span><select name="color"><option value="">— Renk yazılmamış —</option>${p.colors.map((c) => `<option value="${esc(c.color)}">${esc(c.color)} (stok ${c.quantity})</option>`).join('')}</select></label>`) : ''}
         <label class="field span-2"><span>Açıklama</span><input name="reason" placeholder="${isIn ? 'Örn. Fatura no' : 'Örn. Hasarlı ürün, sergi'}"></label>
         ${isIn ? `
         <label class="check span-2"><input type="checkbox" name="add_expense" id="addExp" checked> Alım tutarını gider olarak yaz</label>
         <div class="fields cols-2 span-2" id="expWrap">
           <label class="field"><span>Birim alış fiyatı (₺)</span><input name="unit_cost" inputmode="decimal" value="${moneyInput(p.cost_price)}"></label>
           <label class="field"><span>Ödeme yöntemi</span><select name="method">${options(PAY_METHODS)}</select></label>
-          ${payeeFields(payees)}
+          ${payeeFields(payees, {}, { wholesale: true })}
           <p class="hint span-2" id="expTotal"></p>
         </div>` : '<p class="hint span-2">Satışlar stoktan otomatik düşer; burayı sadece satış dışı çıkışlar için kullanın.</p>'}
       </div>`,
@@ -556,7 +591,7 @@ async function stockForm(p, dir) {
     onSubmit: async (v) => {
       const qty = Number(v.qty);
       if (!Number.isInteger(qty) || qty <= 0) throw new Error('Adet 1 veya daha büyük olmalı.');
-      let body = { change: qty * dir, date: v.date, reason: v.reason };
+      let body = { change: qty * dir, date: v.date, reason: v.reason, color: v.color?.trim() || '' };
       if (isIn && v.add_expense) {
         const unit = parseMoney(v.unit_cost, 'Birim alış fiyatı');
         body = { ...body, add_expense: true, unit_cost: unit, method: v.method, ...payeeBody(v, round2(unit * qty)) };
@@ -714,12 +749,14 @@ async function saleForm({ customerId = null } = {}) {
   customers.sort((a, b) => trSort(a.name, b.name));
   const productOpts = `<option value="">— Ürün seçin —</option>${products.map((p) =>
     `<option value="${p.id}">${esc(p.name)} (stok: ${p.quantity})</option>`).join('')}<option value="custom">+ Listede olmayan ürün / özel sipariş</option>`;
+  let rowSeq = 0;
   const itemRow = () => `
-    <div class="item-row">
+    <div class="item-row" data-n="${++rowSeq}">
       <div class="item-head"><span class="item-no"></span><span class="item-line num"></span>
         <button type="button" class="icon-btn item-remove" data-act="removeItem" aria-label="Ürünü çıkar">✕</button></div>
       <label class="field item-product"><span>Ürün</span><select class="it-product">${productOpts}</select>
         <input class="it-name" placeholder="Ürün adı" hidden></label>
+      <label class="field span-2 it-color-wrap" hidden><span>Renk</span><input class="it-color" autocomplete="off" placeholder="Örn. Gri"><datalist></datalist></label>
       <label class="field"><span>Adet</span><input class="it-qty" type="number" min="1" step="1" inputmode="numeric" value="1"></label>
       <label class="field"><span>Birim fiyat (₺)</span><input class="it-price" inputmode="decimal"></label>
     </div>`;
@@ -751,7 +788,7 @@ async function saleForm({ customerId = null } = {}) {
         ${posField(payees)}
         <label class="check span-2"><input type="checkbox" id="paidFull"> Tamamı ödendi</label>
         <div class="totals span-2" id="totals"></div>
-        <label class="field span-2"><span>Not</span><textarea name="notes" rows="2" placeholder="Renk, ölçü, montaj notu…"></textarea></label>
+        <label class="field span-2"><span>Not</span><textarea name="notes" rows="2" placeholder="Ölçü, montaj notu…"></textarea></label>
       </div>`,
     onMount: (b) => {
       bindPosField(b, $('[name=payment_method]', b));
@@ -792,6 +829,13 @@ async function saleForm({ customerId = null } = {}) {
           if (sel.value === 'custom') nameInput.focus();
           const p = products.find((x) => String(x.id) === sel.value);
           if (p) $('.it-price', row).value = moneyInput(p.sale_price);
+          // Koltuk takımında renk sorulur; stoktaki renkler önerilir
+          const wrap = $('.it-color-wrap', row);
+          const dl = $('datalist', wrap);
+          dl.id = `colors-${row.dataset.n}`; $('.it-color', row).setAttribute('list', dl.id);
+          dl.innerHTML = (p?.colors || []).map((c) => `<option value="${esc(c.color)}">${esc(c.color)} — stok ${c.quantity}</option>`).join('');
+          wrap.hidden = !(sel.value === 'custom' || (p && needsColor(p)));
+          if (wrap.hidden) $('.it-color', row).value = '';
         }
         calc();
       });
@@ -824,6 +868,7 @@ async function saleForm({ customerId = null } = {}) {
           name: sel === 'custom' ? name : '',
           quantity: Number($('.it-qty', r).value),
           unit_price: parseMoney($('.it-price', r).value, 'Birim fiyat'),
+          color: $('.it-color', r).value.trim(),
         });
       }
       const short = items.filter((it) => it.product_id).map((it) => {
@@ -872,7 +917,7 @@ async function openSale(id) {
       <div class="mini-list">${s.items.map((it) => `
         <div class="row">
           <div class="main"><div class="title" style="font-weight:500">${it.product_id ? `<a href="#" data-act="openProduct" data-id="${it.product_id}">${esc(it.name)}</a>` : esc(it.name)}</div>
-            <div class="meta">${it.quantity} × ${fmt(it.unit_price)}</div></div>
+            <div class="meta">${it.color ? `${esc(it.color)} · ` : ''}${it.quantity} × ${fmt(it.unit_price)}</div></div>
           <strong class="num">${fmt(it.quantity * it.unit_price)}</strong>
         </div>`).join('')}</div>
       <div class="totals" style="margin-top:12px">
@@ -946,7 +991,7 @@ function slipHtml(s, c, shop) {
       </section>
       <table class="slip-items">
         <thead><tr><th>Ürün</th><th>Adet</th><th>Birim fiyat</th><th>Tutar</th></tr></thead>
-        <tbody>${s.items.map((it) => `<tr><td>${esc(it.name)}</td><td>${it.quantity}</td><td>${m(it.unit_price)}</td><td>${m(it.quantity * it.unit_price)}</td></tr>`).join('')}</tbody>
+        <tbody>${s.items.map((it) => `<tr><td>${esc(it.name)}${it.color ? ` — ${esc(it.color)}` : ''}</td><td>${it.quantity}</td><td>${m(it.unit_price)}</td><td>${m(it.quantity * it.unit_price)}</td></tr>`).join('')}</tbody>
       </table>
       <section class="slip-totals">
         ${s.discount ? `<div><span>Ara toplam</span><span>${m(s.subtotal)}</span></div><div><span>İndirim</span><span>−${m(s.discount)}</span></div>` : ''}
@@ -1137,7 +1182,12 @@ async function openPayee(id) {
         ${stat('Ödenen', fmt(x.total_paid), 'income')}
         ${stat('Kalan', fmt(Math.max(0, x.balance)), x.balance > 0.004 ? 'expense' : '')}
       </div>
-      <div class="section-title">Giderler</div>
+      ${x.phone || x.address || x.notes ? `<div class="detail-grid" style="margin-bottom:4px">
+        ${x.phone ? `<div><div class="label">Telefon</div><div class="val"><a href="tel:${esc(x.phone.replace(/[^\d+]/g, ''))}">${esc(x.phone)}</a>${waNumber(x.phone) ? ` · <a href="https://wa.me/${waNumber(x.phone)}" target="_blank" rel="noopener">WhatsApp</a>` : ''}</div></div>` : ''}
+        ${x.address ? `<div><div class="label">Adres</div><div class="val" style="font-weight:400">${esc(x.address)}</div></div>` : ''}
+        ${x.notes ? `<div style="grid-column:1/-1"><div class="label">Not</div><div class="val" style="white-space:pre-wrap;font-weight:400">${esc(x.notes)}</div></div>` : ''}
+      </div>` : ''}
+      <div class="section-title">${x.wholesaler ? 'Alımlar ve giderler' : 'Giderler'}</div>
       <div class="mini-list list">${x.expenses.map((e) => `
         <button type="button" class="row" data-act="editTx" data-id="${e.id}">
           <div class="main"><div class="title" style="font-weight:500">${esc(e.category)}</div>
@@ -1153,12 +1203,13 @@ async function openPayee(id) {
           ${pp.sale_id ? `<button type="button" class="icon-btn" data-act="openSale" data-id="${pp.sale_id}" aria-label="Satışı aç">›</button>`
             : `<button type="button" class="icon-btn" data-act="delPay" data-id="${pp.id}" aria-label="Ödemeyi sil">✕</button>`}
         </div>`).join('') || '<div class="empty">Henüz ödeme yok.</div>'}</div>`,
-    foot: `<span class="spacer"></span>
+    foot: `<button type="button" class="btn" data-act="editPayee">Düzenle</button><span class="spacer"></span>
            ${x.balance > 0.004 ? '<button type="button" class="btn income-btn" data-act="pay">Kalan borca ödeme yap</button>' : ''}
            <button type="button" class="btn primary" data-act="close">Kapat</button>`,
     actions: {
       editTx: (el) => txForm(x.expenses.find((e) => e.id === Number(el.dataset.id)), { after: () => openPayee(x.id) }),
       pay: () => payeePayForm(x),
+      editPayee: () => payeeForm(x),
       delPay: async (el) => {
         if (!confirm('Bu ödeme kaydı silinsin mi?')) return;
         await api(`/api/payee-payments/${el.dataset.id}`, { method: 'DELETE' });
@@ -1183,6 +1234,79 @@ function payeePayForm(x) {
     onSubmit: async (v) => {
       await api(`/api/payees/${x.id}/payments`, { method: 'POST', body: { ...v, amount: parseMoney(v.amount) } });
       toast('Ödeme kaydedildi'); refresh(); openPayee(x.id); return false;
+    },
+  });
+}
+
+// =====================================================================
+// TOPTANCILAR
+// =====================================================================
+const wholesaleState = { q: '', debtOnly: false };
+
+async function pageWholesalers() {
+  const all = await api('/api/payees');
+  const list = all.filter((x) => x.wholesaler).sort((a, b) => trSort(a.name, b.name));
+  const debt = list.reduce((a, x) => a + Math.max(0, x.balance), 0);
+  view.innerHTML = `
+    <div class="page-head">
+      <div><h1>Toptancılar</h1><div class="muted small">${list.length} toptancı · Toplam borcumuz <strong class="${debt > 0.004 ? 'expense' : ''}">${fmt(debt)}</strong></div></div>
+      <div class="actions"><button class="btn primary" data-act="newWholesaler">+ Toptancı ekle</button></div>
+    </div>
+    <div class="toolbar"><input class="search" type="search" id="wsSearch" placeholder="Toptancı adı, telefon ara…" value="${esc(wholesaleState.q)}"></div>
+    <div class="chips" style="margin-bottom:12px">
+      <button class="chip${!wholesaleState.debtOnly ? ' active' : ''}" data-act="debt" data-v="0">Tümü</button>
+      <button class="chip${wholesaleState.debtOnly ? ' active' : ''}" data-act="debt" data-v="1">Borcumuz olanlar</button>
+    </div>
+    <section class="card"><div class="list" id="wsList"></div></section>
+    <p class="hint">Stok girişinde “Hangi toptancıdan alındı?” alanına yazılan yer buraya otomatik eklenir. Ödenmeyen kısım o toptancıya olan borca yazılır.</p>`;
+  const renderList = () => {
+    const q = norm(wholesaleState.q);
+    const items = list.filter((x) => (!q || norm(`${x.name} ${x.phone} ${x.address}`).includes(q)) && (!wholesaleState.debtOnly || x.balance > 0.004));
+    $('#wsList').innerHTML = items.map((x) => `
+      <button type="button" class="row" data-act="openPayee" data-id="${x.id}">
+        <div class="avatar">${esc(initials(x.name))}</div>
+        <div class="main"><div class="title">${esc(x.name)}</div>
+          <div class="meta">${x.phone ? `${esc(x.phone)} · ` : ''}Alım ${fmt(x.total_purchase)}${x.last_date ? ` · Son ${fmtDate(x.last_date)}` : ''}</div></div>
+        <div class="end">${x.balance > 0.004 ? `<span class="badge bad">Borç ${fmt(x.balance)}</span>` : '<span class="badge ok">Borç yok</span>'}</div>
+      </button>`).join('') || `<div class="empty">${list.length ? 'Aramaya uygun toptancı yok.' : 'Henüz toptancı yok. “Toptancı ekle” ile ya da stok girişinde toptancı adı yazarak başlayın.'}</div>`;
+  };
+  renderList();
+  $('#wsSearch').addEventListener('input', (e) => { wholesaleState.q = e.target.value; renderList(); });
+  viewActions.debt = (el) => {
+    wholesaleState.debtOnly = el.dataset.v === '1';
+    $$('.chip', view).forEach((c) => c.classList.toggle('active', c === el));
+    renderList();
+  };
+}
+
+// Toptancı / gider ismi ekle-düzenle
+function payeeForm(x = null) {
+  openModal({
+    title: x ? `Düzenle — ${x.name}` : 'Yeni toptancı',
+    body: `
+      <div class="fields cols-2">
+        <label class="field span-2"><span>Firma / kişi adı *</span><input name="name" required value="${esc(x?.name)}" placeholder="Örn. Yıldız Toptan Mobilya"></label>
+        <label class="field"><span>Telefon</span><input name="phone" type="tel" inputmode="tel" value="${esc(x?.phone)}"></label>
+        <label class="field"><span>Adres</span><input name="address" value="${esc(x?.address)}" placeholder="Örn. İnegöl"></label>
+        <label class="field span-2"><span>Not</span><textarea name="notes" rows="2" placeholder="Yetkili kişi, IBAN, ödeme vadesi…">${esc(x?.notes)}</textarea></label>
+        ${x ? `<label class="check span-2"><input type="checkbox" name="wholesaler"${x.wholesaler ? ' checked' : ''}> Toptancılar listesinde göster</label>` : ''}
+      </div>`,
+    foot: `${x ? '<button type="button" class="btn danger" data-act="del">Sil</button><span class="spacer"></span>' : ''}
+           <button type="button" class="btn" data-act="${x ? 'back' : 'close'}">Vazgeç</button><button type="submit" class="btn primary">Kaydet</button>`,
+    actions: {
+      back: () => openPayee(x.id),
+      del: async () => {
+        if (!confirm(`"${x.name}" silinsin mi?`)) return;
+        await api(`/api/payees/${x.id}`, { method: 'DELETE' });
+        closeModal(); toast('Silindi'); refresh();
+      },
+    },
+    onSubmit: async (v) => {
+      const body = { name: v.name, phone: v.phone, address: v.address, notes: v.notes };
+      if (x) body.wholesaler = !!v.wholesaler;
+      const r = x ? await api(`/api/payees/${x.id}`, { method: 'PUT', body }) : await api('/api/payees', { method: 'POST', body });
+      toast(x ? 'Kaydedildi' : 'Toptancı eklendi');
+      refresh(); openPayee(r.id); return false;
     },
   });
 }
@@ -1606,7 +1730,7 @@ async function pageStation() {
   tick();
 }
 
-const PAGES = { '': pageDashboard, stok: pageStock, satislar: pageSales, musteriler: pageCustomers, kasa: pageKasa, mesaj: pageMessages, ayarlar: pageSettings, yazici: pageStation };
+const PAGES = { '': pageDashboard, stok: pageStock, satislar: pageSales, musteriler: pageCustomers, toptancilar: pageWholesalers, kasa: pageKasa, mesaj: pageMessages, ayarlar: pageSettings, yazici: pageStation };
 
 // =====================================================================
 // GİRİŞ
@@ -1660,7 +1784,9 @@ function showApp() {
   $('#auth').hidden = true;
   $('#shell').hidden = false;
   const link = (n) => `<a href="#/${n.path}" data-path="${n.path}">${ICONS[n.icon]}<span>${n.label}</span></a>`;
-  $('#nav').innerHTML = [...NAV, { path: 'mesaj', label: 'WhatsApp', icon: 'chat' }, { path: 'ayarlar', label: 'Ayarlar', icon: 'settings' }].map(link).join('');
+  const side = [...NAV];
+  side.splice(side.findIndex((n) => n.path === 'musteriler') + 1, 0, { path: 'toptancilar', label: 'Toptancılar', icon: 'truck' });
+  $('#nav').innerHTML = [...side, { path: 'mesaj', label: 'WhatsApp', icon: 'chat' }, { path: 'ayarlar', label: 'Ayarlar', icon: 'settings' }].map(link).join('');
   $('#tabbar').innerHTML = NAV.map(link).join('');
   view.innerHTML = '';
   router();

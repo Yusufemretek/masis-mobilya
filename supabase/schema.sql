@@ -109,6 +109,22 @@ alter table masis.transactions add column if not exists supplier_id bigint refer
 alter table masis.transactions add column if not exists paid_at_entry numeric(14,2);
 update masis.transactions set paid_at_entry = amount where paid_at_entry is null;
 
+-- Toptancılar: gider isimlerinden mal alınanlar (Toptancılar sayfasında listelenir)
+do $$
+begin
+  if not exists (select 1 from information_schema.columns where table_schema = 'masis' and table_name = 'suppliers' and column_name = 'wholesaler') then
+    alter table masis.suppliers add column wholesaler boolean not null default false;
+    -- İlk kurulumda: daha önce ürün alımı yazılan isimler toptancı sayılır
+    update masis.suppliers s set wholesaler = true
+    where exists (select 1 from masis.transactions t where t.supplier_id = s.id and t.category = 'Ürün Alımı');
+  end if;
+end $$;
+alter table masis.suppliers add column if not exists address text not null default '';
+
+-- Renk (koltuk takımları vb.): stok hareketi ve satış kalemi hangi renk
+alter table masis.stock_movements add column if not exists color text not null default '';
+alter table masis.sale_items add column if not exists color text not null default '';
+
 -- Giderlerin kalan borcuna sonradan yapılan ödemeler.
 -- gelir_id: müşteri kartı o yerin POS'undan çekildi (tahsilat silinirse bu da silinir).
 create table if not exists masis.payee_payments (
@@ -176,7 +192,7 @@ alter table masis.payee_payments enable row level security;
 create or replace view masis.sale_list as
 select s.*, c.name as customer_name, c.phone as customer_phone,
   coalesce((select sum(t.amount) from masis.transactions t where t.sale_id = s.id and t.type = 'gelir'), 0) as paid,
-  (select string_agg(i.name || ' x' || i.quantity, ', ' order by i.id) from masis.sale_items i where i.sale_id = s.id) as summary
+  (select string_agg(i.name || case when i.color <> '' then ' (' || i.color || ')' else '' end || ' x' || i.quantity, ', ' order by i.id) from masis.sale_items i where i.sale_id = s.id) as summary
 from masis.sales s left join masis.customers c on c.id = s.customer_id;
 
 create or replace view masis.customer_list as
@@ -190,9 +206,11 @@ select c.*,
 from masis.customers c;
 
 -- Gider isimleri: toplam gider, ödenen, kalan borç
-create or replace view masis.payee_list as
+drop view if exists masis.payee_list;
+create view masis.payee_list as
 select x.*, round(x.total_expense - x.total_paid, 2) as balance from (
-  select s.id, s.name, s.created_at,
+  select s.id, s.name, s.created_at, s.wholesaler, s.phone, s.address, s.notes,
+    coalesce((select sum(t.amount) from masis.transactions t where t.supplier_id = s.id and t.type = 'gider' and t.category = 'Ürün Alımı'), 0) as total_purchase,
     coalesce((select sum(t.amount) from masis.transactions t where t.supplier_id = s.id and t.type = 'gider'), 0) as total_expense,
     coalesce((select sum(t.paid_at_entry) from masis.transactions t where t.supplier_id = s.id and t.type = 'gider'), 0)
       + coalesce((select sum(pp.amount) from masis.payee_payments pp where pp.supplier_id = s.id), 0) as total_paid,
@@ -423,11 +441,17 @@ end $$;
 
 -- ---------------------------------------------------------------- API: ürünler / stok
 
+-- Renklere göre stok (renk yazılmış hareketlerin toplamı)
+create or replace function masis.product_colors(pid bigint) returns jsonb language sql stable as $$
+  select masis.jarr(jsonb_agg(jsonb_build_object('color', c.color, 'quantity', c.q) order by lower(c.color)))
+  from (select min(color) as color, sum(change) as q from masis.stock_movements
+        where product_id = pid and color <> '' group by lower(color) having sum(change) <> 0) c $$;
+
 create or replace function public.api_products_list(p jsonb default '{}') returns jsonb
 language plpgsql security definer set search_path = masis, pg_temp as $$
 begin
   perform masis.guard();
-  return (select masis.jarr(jsonb_agg(to_jsonb(x) order by x.name)) from masis.products x);
+  return (select masis.jarr(jsonb_agg(to_jsonb(x) || jsonb_build_object('colors', masis.product_colors(x.id)) order by x.name)) from masis.products x);
 end $$;
 
 create or replace function public.api_product_get(p jsonb) returns jsonb
@@ -437,7 +461,7 @@ begin
   perform masis.guard();
   select to_jsonb(x) into r from masis.products x where x.id = masis.id(p->>'id');
   if r is null then perform masis.fail('Ürün bulunamadı.'); end if;
-  return r || jsonb_build_object('movements', (select masis.jarr(jsonb_agg(to_jsonb(m))) from (
+  return r || jsonb_build_object('colors', masis.product_colors((r->>'id')::bigint)) || jsonb_build_object('movements', (select masis.jarr(jsonb_agg(to_jsonb(m))) from (
     select * from masis.stock_movements where product_id = (r->>'id')::bigint
     order by date desc, id desc limit 100) m));
 end $$;
@@ -456,7 +480,7 @@ begin
           masis.money(p->>'sale_price', 'Satış fiyatı'), masis.str(p->>'notes', 2000))
   returning id into new_id;
   if qty <> 0 then
-    insert into masis.stock_movements (product_id, change, reason, date) values (new_id, qty, 'Başlangıç stoku', masis.today());
+    insert into masis.stock_movements (product_id, change, reason, date, color) values (new_id, qty, 'Başlangıç stoku', masis.today(), masis.str(p->>'color', 60));
   end if;
   return jsonb_build_object('id', new_id);
 end $$;
@@ -501,6 +525,7 @@ declare
   unit numeric;
   amount numeric;
   sid bigint;
+  col text := masis.str(p->>'color', 60);
 begin
   perform masis.guard();
   select * into prod from masis.products where id = masis.id(p->>'id') for update;
@@ -511,15 +536,20 @@ begin
   reason := masis.str(p->>'reason', 200);
   if reason = '' then reason := case when chg > 0 then 'Stok girişi' else 'Stok çıkışı' end; end if;
   update masis.products set quantity = quantity + chg where id = prod.id;
-  insert into masis.stock_movements (product_id, change, reason, date) values (prod.id, chg, reason, d);
+  -- Aynı rengin daha önce yazılmış hâli kullanılır (Gri / gri ayrı görünmesin)
+  if col <> '' then
+    col := coalesce((select color from masis.stock_movements where product_id = prod.id and lower(color) = lower(col) order by id limit 1), col);
+  end if;
+  insert into masis.stock_movements (product_id, change, reason, date, color) values (prod.id, chg, reason, d, col);
   if chg > 0 and masis.bool(p->>'add_expense') then
     unit := case when p->>'unit_cost' is null then prod.cost_price else masis.money(p->>'unit_cost', 'Birim maliyet') end;
     amount := round(unit * chg, 2);
     if amount > 0 then
       sid := masis.payee_resolve(p->>'payee');
+      update masis.suppliers set wholesaler = true where id = sid; -- mal alınan yer toptancılara eklenir
       insert into masis.transactions (type, category, amount, date, method, description, payee, supplier_id, paid_at_entry)
       values ('gider', 'Ürün Alımı', amount, d, masis.str(p->>'method', 50),
-              prod.name || ' x' || chg || case when reason not in ('Stok girişi', '') then ' — ' || reason else '' end,
+              prod.name || case when col <> '' then ' (' || col || ')' else '' end || ' x' || chg || case when reason not in ('Stok girişi', '') then ' — ' || reason else '' end,
               coalesce((select name from masis.suppliers where id = sid), ''), sid, masis.paid_part(p, amount, sid));
     end if;
     if unit > 0 then update masis.products set cost_price = unit where id = prod.id; end if;
@@ -666,7 +696,8 @@ begin
     if q <= 0 then perform masis.fail(it.n || '. satırda adet 0''dan büyük olmalı.'); end if;
     up := masis.money(it.v->>'unit_price', 'Birim fiyat');
     if up < 0 then perform masis.fail('Fiyat negatif olamaz.'); end if;
-    clean := clean || jsonb_build_array(jsonb_build_object('product_id', pid, 'name', nm, 'quantity', q, 'unit_price', up));
+    clean := clean || jsonb_build_array(jsonb_build_object('product_id', pid, 'name', nm, 'quantity', q, 'unit_price', up,
+                                                           'color', masis.str(it.v->>'color', 60)));
     subtotal := subtotal + q * up;
   end loop;
 
@@ -687,12 +718,12 @@ begin
 
   for c in select * from jsonb_array_elements(clean) loop
     pid := (c->>'product_id')::bigint;
-    insert into masis.sale_items (sale_id, product_id, name, quantity, unit_price)
-    values (v_sale_id, pid, c->>'name', (c->>'quantity')::int, (c->>'unit_price')::numeric);
+    insert into masis.sale_items (sale_id, product_id, name, quantity, unit_price, color)
+    values (v_sale_id, pid, c->>'name', (c->>'quantity')::int, (c->>'unit_price')::numeric, c->>'color');
     if pid is not null then
       update masis.products set quantity = quantity - (c->>'quantity')::int where id = pid;
-      insert into masis.stock_movements (product_id, change, reason, date)
-      values (pid, -(c->>'quantity')::int, 'Satış #' || v_sale_id, d);
+      insert into masis.stock_movements (product_id, change, reason, date, color)
+      values (pid, -(c->>'quantity')::int, 'Satış #' || v_sale_id, d, c->>'color');
     end if;
   end loop;
 
@@ -764,8 +795,8 @@ begin
   if not found then perform masis.fail('Satış bulunamadı.'); end if;
   for it in select * from masis.sale_items where sale_id = sid and product_id is not null loop
     update masis.products set quantity = quantity + it.quantity where id = it.product_id;
-    insert into masis.stock_movements (product_id, change, reason, date)
-    values (it.product_id, it.quantity, 'Satış #' || sid || ' iptali', masis.today());
+    insert into masis.stock_movements (product_id, change, reason, date, color)
+    values (it.product_id, it.quantity, 'Satış #' || sid || ' iptali', masis.today(), it.color);
   end loop;
   delete from masis.sales where id = sid; -- ödemeler ve kalemler CASCADE ile silinir
   return jsonb_build_object('ok', true);
@@ -911,6 +942,44 @@ begin
          from masis.transactions t where t.supplier_id = sid and t.type = 'gider'))
     || jsonb_build_object('payments', (select masis.jarr(jsonb_agg(to_jsonb(pp) || jsonb_build_object('sale_id', g.sale_id) order by pp.date desc, pp.id desc))
          from masis.payee_payments pp left join masis.transactions g on g.id = pp.gelir_id where pp.supplier_id = sid));
+end $$;
+
+-- Toptancı / gider ismi ekle-düzenle (id yoksa yeni kayıt)
+create or replace function public.api_payee_save(p jsonb) returns jsonb
+language plpgsql security definer set search_path = masis, pg_temp as $$
+declare
+  sid bigint := masis.opt_id(p->>'id');
+  nm text := masis.req(p->>'name', 'Ad', 200);
+begin
+  perform masis.guard();
+  if exists (select 1 from masis.suppliers where lower(name) = lower(nm) and id is distinct from sid) then
+    perform masis.fail('"' || nm || '" adıyla bir kayıt zaten var.');
+  end if;
+  if sid is null then
+    insert into masis.suppliers (name, phone, address, notes, wholesaler)
+    values (nm, masis.str(p->>'phone', 50), masis.str(p->>'address', 500), masis.str(p->>'notes', 2000), case when p ? 'wholesaler' then masis.bool(p->>'wholesaler') else true end)
+    returning id into sid;
+  else
+    update masis.suppliers set name = nm, phone = masis.str(p->>'phone', 50), address = masis.str(p->>'address', 500),
+      notes = masis.str(p->>'notes', 2000), wholesaler = case when p ? 'wholesaler' then masis.bool(p->>'wholesaler') else wholesaler end
+    where id = sid;
+    if not found then perform masis.fail('Kayıt bulunamadı.'); end if;
+    -- Giderlerde görünen ad da güncellenir
+    update masis.transactions set payee = nm where supplier_id = sid;
+  end if;
+  return jsonb_build_object('id', sid);
+end $$;
+
+create or replace function public.api_payee_delete(p jsonb) returns jsonb
+language plpgsql security definer set search_path = masis, pg_temp as $$
+declare sid bigint := masis.id(p->>'id');
+begin
+  perform masis.guard();
+  if exists (select 1 from masis.transactions where supplier_id = sid) or exists (select 1 from masis.payee_payments where supplier_id = sid) then
+    perform masis.fail('Bu isme yazılmış gider veya ödeme var; silinemez. Toptancı listesinden çıkarmak için düzenleyip işareti kaldırın.');
+  end if;
+  delete from masis.suppliers where id = sid;
+  return jsonb_build_object('ok', true);
 end $$;
 
 -- Kalan borca nakit / havale ödeme (gider zaten yazıldığı için ayrıca gider sayılmaz)
