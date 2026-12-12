@@ -221,7 +221,7 @@ select c.*,
   (select min(i.due_date) from masis.installments i join masis.sales s on s.id = i.sale_id
     where s.customer_id = c.id and i.paid_tx is null) as next_installment,
   (select count(*) from masis.installments i join masis.sales s on s.id = i.sale_id
-    where s.customer_id = c.id and i.paid_tx is null and i.due_date < masis.today()) as overdue_installments
+    where s.customer_id = c.id and i.paid_tx is null and i.due_date < (now() at time zone 'Europe/Istanbul')::date) as overdue_installments
 from masis.customers c;
 
 -- Gider isimleri: toplam gider, ödenen, kalan borç
