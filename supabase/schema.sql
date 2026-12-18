@@ -848,6 +848,7 @@ declare
   amt numeric;
   cnt integer;
   pay_id bigint;
+  pos_sid bigint;
 begin
   perform masis.guard();
   select * into inst from masis.installments where id = masis.id(p->>'id') for update;
@@ -866,6 +867,9 @@ begin
           (sale->>'customer_id')::bigint, inst.sale_id)
   returning id into pay_id;
   update masis.installments set paid_tx = pay_id where id = inst.id;
+  -- Kart bir toptancının / gider isminin POS'undan çekildiyse onun kalan borcundan düşer
+  pos_sid := masis.opt_id(p->>'pos_payee_id');
+  if pos_sid is not null then perform masis.pos_payment(pay_id, pos_sid); end if;
   return jsonb_build_object('ok', true);
 end $$;
 
@@ -1196,13 +1200,15 @@ create table if not exists masis.print_station (
 );
 alter table masis.print_station enable row level security;
 insert into masis.print_station (id) values (1) on conflict (id) do nothing;
+-- İstasyon olan bilgisayarın adı (masaüstü uygulaması gönderir)
+alter table masis.print_station add column if not exists name text not null default '';
 
 create or replace function masis.print_job_json(j masis.print_jobs) returns jsonb language sql stable as $$
   select to_jsonb(j) || jsonb_build_object(
     'customer_name', (select c.name from masis.sales s left join masis.customers c on c.id = s.customer_id where s.id = j.sale_id)) $$;
 
 create or replace function masis.print_station_json() returns jsonb language sql stable as $$
-  select jsonb_build_object('last_seen', last_seen,
+  select jsonb_build_object('last_seen', last_seen, 'name', name,
     'online', coalesce(last_seen > now() - interval '45 seconds', false)) from masis.print_station where id = 1 $$;
 
 create or replace function public.api_print_enqueue(p jsonb) returns jsonb
@@ -1224,7 +1230,7 @@ language plpgsql security definer set search_path = masis, pg_temp as $$
 declare j masis.print_jobs;
 begin
   perform masis.guard();
-  update masis.print_station set last_seen = now() where id = 1;
+  update masis.print_station set last_seen = now(), name = masis.str(p->>'station', 80) where id = 1;
   update masis.print_jobs set status = 'iptal', error = 'Süresi geçti (1 gün içinde yazdırılmadı).'
   where status = 'bekliyor' and created_at < now() - interval '1 day';
   update masis.print_jobs set status = 'yazdiriliyor', claimed_at = now()

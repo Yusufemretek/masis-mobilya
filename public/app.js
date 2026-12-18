@@ -284,15 +284,16 @@ const posField = (payees) => `
     <option value="">Kendi POS'umuz</option>
     ${payees.filter((x) => x.balance > 0.004).map((x) => `<option value="${x.id}">${esc(x.name)} — kalan ${fmt(x.balance)}</option>`).join('')}
   </select></label>`;
-// Ödeme yöntemi "Kredi Kartı" olunca POS seçimini göster
-function bindPosField(root, methodSel) {
+// Ödeme yöntemi "Kredi Kartı" olunca POS seçimini göster.
+// getMethod: asıl ödeme yöntemi (elden taksitte peşinatın yöntemi); sels değişince yeniden bakılır.
+function bindPosField(root, sels, getMethod = () => sels[0].value) {
   const field = $('.pos-field', root);
   if (!field) return;
   const sync = () => {
-    field.hidden = methodSel.value !== 'Kredi Kartı';
+    field.hidden = getMethod() !== 'Kredi Kartı';
     if (field.hidden) $('select', field).value = '';
   };
-  methodSel.addEventListener('change', sync); sync();
+  sels.forEach((el) => el.addEventListener('change', sync)); sync();
 }
 const posPayee = (v) => (v.pos_payee_id ? Number(v.pos_payee_id) : null);
 const options = (list, selected) => list.map((v) => `<option${v === selected ? ' selected' : ''}>${esc(v)}</option>`).join('');
@@ -349,8 +350,9 @@ function reopen(back) {
   closeModal();
   return undefined;
 }
-function installmentPayForm(el) {
+async function installmentPayForm(el) {
   const { id, back, label, amount, who } = el.dataset;
+  const payees = await api('/api/payees');
   openModal({
     title: `${label} ödendi${who ? ` — ${who}` : ''}`,
     submitLabel: 'Ödendi olarak kaydet',
@@ -359,11 +361,13 @@ function installmentPayForm(el) {
         <label class="field"><span>Alınan tutar (₺)</span><input name="amount" inputmode="decimal" value="${moneyInput(Number(amount))}"></label>
         <label class="field"><span>Tarih</span><input name="date" type="date" value="${todayStr()}"></label>
         <label class="field span-2"><span>Ödeme yöntemi</span><select name="method">${options(PAY_METHODS, 'Nakit')}</select></label>
+        ${posField(payees)}
       </div>
       <p class="hint">Gelir-Gider'e “Taksit” geliri olarak yazılır ve müşterinin kalan borcundan düşer.</p>`,
+    onMount: (b) => bindPosField(b, [$('[name=method]', b)]),
     actions: { close: () => reopen(back) },
     onSubmit: async (v) => {
-      await api(`/api/installments/${id}/pay`, { method: 'POST', body: { amount: parseMoney(v.amount, 'Tutar'), date: v.date, method: v.method } });
+      await api(`/api/installments/${id}/pay`, { method: 'POST', body: { amount: parseMoney(v.amount, 'Tutar'), date: v.date, method: v.method, pos_payee_id: posPayee(v) } });
       toast(`${label} ödendi olarak kaydedildi`);
       refresh(); reopen(back); return false;
     },
@@ -884,8 +888,10 @@ async function saleForm({ customerId = null } = {}) {
         <label class="field span-2"><span>Not</span><textarea name="notes" rows="2" placeholder="Ölçü, montaj notu…"></textarea></label>
       </div>`,
     onMount: (b) => {
-      bindPosField(b, $('[name=payment_method]', b));
       const isTaksit = () => $('[name=payment_method]', b).value === TAKSIT;
+      // Elden taksitte peşinat kartla alındıysa da POS sorulur
+      bindPosField(b, [$('[name=payment_method]', b), $('[name=pesinat_method]', b)],
+        () => (isTaksit() ? $('[name=pesinat_method]', b).value : $('[name=payment_method]', b).value));
       let firstTouched = false;
       $('[name=inst_first]', b).addEventListener('input', () => { firstTouched = true; });
       const custSel = $('#custSel', b);
@@ -1011,7 +1017,7 @@ async function saleForm({ customerId = null } = {}) {
         new_customer: customerSel === 'new' ? { name: v.nc_name, phone: v.nc_phone, email: v.nc_email, address: v.nc_address } : null,
         date: v.date, delivery_status: v.delivery_status, delivery_date: v.delivery_date,
         discount: parseMoney(v.discount, 'İndirim'), paid_amount: parseMoney(v.paid_amount, 'Alınan ödeme'),
-        payment_method: method, pos_payee_id: installments ? null : posPayee(v), notes: v.notes, items,
+        payment_method: method, pos_payee_id: posPayee(v), notes: v.notes, items,
       };
       const r = await api('/api/sales', { method: 'POST', body });
       toast('Satış kaydedildi');
@@ -1177,7 +1183,7 @@ async function paymentForm(s) {
         <label class="field"><span>Açıklama</span><input name="description" placeholder="Örn. 2. taksit"></label>
         ${posField(payees)}
       </div>`,
-    onMount: (b) => bindPosField(b, $('[name=method]', b)),
+    onMount: (b) => bindPosField(b, [$('[name=method]', b)]),
     actions: { close: () => openSale(s.id) },
     onSubmit: async (v) => {
       await api(`/api/sales/${s.id}/payments`, { method: 'POST', body: { ...v, amount: parseMoney(v.amount) } });
@@ -1737,22 +1743,7 @@ async function pageSettings() {
           <button class="btn primary" type="submit"${shop ? '' : ' disabled'}>Kaydet</button>
         </form>
       </section>
-      <section class="card card-pad">
-        <h2 style="margin-bottom:8px">Dükkandaki yazıcı</h2>
-        <p class="muted" style="margin-top:0">Sipariş fişini telefondan "Dükkanda yazdır" ile göndermek için dükkandaki bilgisayarda yazıcı istasyonu açık durmalı.</p>
-        <p style="margin-top:0">${station ? (station.online ? '<span class="badge ok">İstasyon açık</span>' : `<span class="badge">İstasyon kapalı</span>${station.last_seen ? ` <span class="muted small">son görülme ${timeOf(station.last_seen)}</span>` : ''}`) : '<span class="badge">Kurulmadı</span>'}</p>
-        <details class="small">
-          <summary>Dükkan bilgisayarına kurulum (bir kez)</summary>
-          <ol style="padding-left:18px">
-            <li>Windows'ta <strong>Ayarlar → Yazıcılar ve tarayıcılar</strong>: "Varsayılan yazıcımı Windows yönetsin" kapalı olsun, fiş yazıcısını <strong>varsayılan</strong> yapın.</li>
-            <li>Masaüstünde sağ tık → <strong>Yeni → Kısayol</strong>, konum olarak aşağıdakini yapıştırın, adını "Masis Yazıcı" koyun.</li>
-            <li>Kısayolu açıp giriş yapın. Bu pencere açık kaldıkça fişler pencere sormadan yazdırılır.</li>
-            <li>İsterseniz kısayolu <strong>Win+R → shell:startup</strong> klasörüne de kopyalayın; bilgisayar açılınca kendiliğinden başlar.</li>
-          </ol>
-          <textarea readonly rows="4" style="width:100%;font-family:monospace;font-size:12px" onclick="this.select()">${esc(stationShortcut())}</textarea>
-        </details>
-        <a class="btn" href="#/yazici" style="margin-top:10px">Bu bilgisayarı yazıcı istasyonu yap</a>
-      </section>
+      ${stationCard(station)}
       <section class="card card-pad">
         <h2 style="margin-bottom:12px">Şifre değiştir</h2>
         <form id="pwForm" class="fields">
@@ -1792,6 +1783,7 @@ async function pageSettings() {
       e.target.reset(); toast('Şifre güncellendi');
     } catch (err) { toast(err.message, true); }
   });
+  Object.assign(viewActions, stationActions);
   viewActions.logout = logout;
   viewActions.backup = async () => {
     try {
@@ -1808,14 +1800,13 @@ async function pageSettings() {
 // =====================================================================
 // YAZICI İSTASYONU (dükkandaki bilgisayarda açık durur)
 // =====================================================================
-// Kuyruğu birkaç saniyede bir kontrol eder, gelen fişi yazdırır. Chrome --kiosk-printing ile açılırsa
-// yazdırma penceresi çıkmaz, fiş doğrudan varsayılan yazıcıya gider.
+// Kuyruğu birkaç saniyede bir kontrol eder, gelen fişi yazdırır. Masaüstü uygulamasında (desktop/) ve
+// Chrome --kiosk-printing ile yazdırma penceresi çıkmaz.
+const DESKTOP_DOWNLOAD = 'https://github.com/Yusufemretek/masis-mobilya/releases/latest/download/Masis-Mobilya-Kurulum.exe';
 const PRINT_STATUS = {
   bekliyor: ['Sırada', ''], yazdiriliyor: ['Yazdırılıyor', 'warn'], yazdirildi: ['Yazdırıldı', 'ok'],
   hata: ['Hata', 'bad'], iptal: ['Süresi geçti', ''],
 };
-const stationUrl = () => `${location.origin}${location.pathname}#/yazici`;
-const stationShortcut = () => `"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" --kiosk-printing --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --user-data-dir="C:\\MasisYazici" --app=${stationUrl()}`;
 const timeOf = (ts) => (ts ? new Date(ts).toLocaleString('tr-TR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
 
 function printJobRow(j) {
@@ -1828,15 +1819,168 @@ function printJobRow(j) {
   </div>`;
 }
 
+// Kuyruğu kontrol eden döngü. print(html, title) fişi yazdırır, olmazsa hata fırlatır.
+function createStation({ name = '', print }) {
+  let stopped = false, busy = false, timer = null;
+  const st = {
+    html: 'Başlatılıyor…', cls: '',
+    onChange: null, // sayfa açıkken: durum değişince çağrılır
+    onJobs: null,   // sayfa açıkken: son fişler yenilenince çağrılır
+    stop() { stopped = true; clearTimeout(timer); },
+    poke() { clearTimeout(timer); tick(); },
+  };
+  const state = (html, cls = '') => { st.html = html; st.cls = cls; st.onChange?.(); };
+
+  async function printJob(job) {
+    let error = '';
+    try {
+      const { html, title } = await loadSlip(job.sale_id);
+      state(`Yazdırılıyor: Satış #${job.sale_id}…`, 'busy');
+      await print(html, title);
+    } catch (err) {
+      if (err instanceof AuthError) throw err;
+      error = err.message;
+    }
+    await api(`/api/print-jobs/${job.id}`, { method: 'PUT', body: error ? { ok: false, error } : { ok: true } });
+  }
+
+  async function tick() {
+    if (stopped || busy) return;
+    busy = true;
+    try {
+      let job;
+      while (!stopped && (job = await api('/api/print-jobs/next', { method: 'POST', body: { station: name } }))) await printJob(job);
+      if (stopped) return;
+      if (st.onJobs) {
+        const d = await api('/api/print-jobs');
+        if (!stopped) st.onJobs?.(d.jobs);
+      }
+      state(`<span class="dot ok"></span> Çalışıyor — son kontrol ${new Date().toLocaleTimeString('tr-TR')}`, 'ok');
+    } catch (err) {
+      if (err instanceof AuthError) { st.stop(); return; } // giriş ekranı açıldı; tekrar girilince istasyon yeniden başlar
+      state(`<span class="dot bad"></span> ${esc(err.message)} Tekrar denenecek…`, 'bad');
+    } finally {
+      busy = false;
+      if (!stopped) timer = setTimeout(tick, 5000);
+    }
+  }
+  tick();
+  return st;
+}
+
+// ---------- Masaüstü uygulaması (desktop/) ----------
+// "İstasyon ekle" seçimi o bilgisayarda saklanır; istasyon her açılışta kendiliğinden başlar
+// ve hangi sayfa açık olursa olsun arka planda yazdırır.
+const desktop = window.masisDesktop || null;
+let desktopInfo = null;    // { computer, station: { printer } | null }
+let desktopStation = null; // çalışan döngü
+
+async function desktopPrint(html, title) {
+  const css = [...document.styleSheets].flatMap((sh) => [...sh.cssRules]).map((r) => r.cssText).join('\n');
+  const error = await desktop.print(`<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>${esc(title)}</title><style>${css}</style></head><body class="has-print"><div class="print-area">${html}</div></body></html>`);
+  if (error) throw new Error(error);
+}
+function stopDesktopStation() { desktopStation?.stop(); desktopStation = null; }
+async function startDesktopStation() {
+  if (!desktop) return;
+  desktopInfo = await desktop.info();
+  stopDesktopStation();
+  if (desktopInfo.station && auth.signedIn) desktopStation = createStation({ name: desktopInfo.computer, print: desktopPrint });
+}
+const printerLabel = () => desktopInfo.station.printer || 'Windows varsayılan yazıcısı';
+
+async function stationForm() {
+  const printers = await desktop.printers();
+  const cur = desktopInfo.station?.printer || '';
+  openModal({
+    title: desktopInfo.station ? 'Yazıcıyı değiştir' : 'İstasyon ekle',
+    submitLabel: desktopInfo.station ? 'Kaydet' : 'İstasyon ekle',
+    body: `
+      <p style="margin-top:0">Bu bilgisayar: <strong>${esc(desktopInfo.computer)}</strong></p>
+      <label class="field"><span>Fişler hangi yazıcıdan çıksın?</span><select name="printer">
+        <option value="">Windows varsayılan yazıcısı</option>
+        ${printers.map((x) => `<option value="${esc(x.name)}"${x.name === cur ? ' selected' : ''}>${esc(x.label)}</option>`).join('')}
+      </select></label>
+      ${printers.length ? '' : '<p class="form-error">Bu bilgisayarda kurulu yazıcı bulunamadı.</p>'}
+      <p class="hint">Bir kez eklemeniz yeterli. Uygulama bilgisayar açılınca kendiliğinden başlar, pencereyi kapatsanız da saatin yanında çalışmaya devam eder.</p>`,
+    onSubmit: async (v) => {
+      await desktop.save(v.printer);
+      await startDesktopStation();
+      toast('Bu bilgisayar yazıcı istasyonu olarak kaydedildi');
+      refresh();
+    },
+  });
+}
+const stationActions = {
+  stationAdd: stationForm,
+  stationRemove: async () => {
+    if (!confirm('Bu bilgisayar artık yazıcı istasyonu olmasın mı? Uzaktan gönderilen fişler buradan çıkmaz.')) return;
+    await desktop.remove();
+    await startDesktopStation();
+    toast('İstasyon kaldırıldı'); refresh();
+  },
+  stationTest: async () => {
+    const now = new Date().toLocaleString('tr-TR');
+    await desktopPrint(`<article class="slip"><div class="slip-shop">Masis Mobilya</div><p>Deneme sayfası — ${esc(desktopInfo.computer)}, ${now}</p><p>Bu sayfa çıktıysa yazıcı istasyonu hazır: ğ ü ş ı ö ç İ ₺</p></article>`, 'Masis-Deneme');
+    toast('Deneme sayfası yazıcıya gönderildi');
+  },
+};
+
+// Ayarlar sayfasındaki kart
+function stationCard(station) {
+  const remote = station
+    ? (station.online ? `<span class="badge ok">İstasyon açık</span>${station.name ? ` <strong>${esc(station.name)}</strong>` : ''}`
+      : `<span class="badge">İstasyon kapalı</span>${station.name ? ` ${esc(station.name)}` : ''}${station.last_seen ? ` <span class="muted small">son görülme ${timeOf(station.last_seen)}</span>` : ''}`)
+    : '<span class="badge">Kurulmadı</span>';
+  let body;
+  if (desktopInfo?.station) body = `
+    <p style="margin-top:0"><span class="badge ok">Bu bilgisayar istasyon</span> <strong>${esc(desktopInfo.computer)}</strong><br><span class="muted small">Yazıcı: ${esc(printerLabel())}</span></p>
+    <div class="station-actions">
+      <button type="button" class="btn" data-act="stationTest">Deneme sayfası yazdır</button>
+      <button type="button" class="btn" data-act="stationAdd">Yazıcıyı değiştir</button>
+      <a class="btn" href="#/yazici">Son fişler</a>
+      <button type="button" class="btn danger" data-act="stationRemove">İstasyonu kaldır</button>
+    </div>`;
+  else if (desktop) body = `
+    <p style="margin-top:0">${remote}</p>
+    <p class="muted small">Bu bilgisayar: <strong>${esc(desktopInfo?.computer)}</strong></p>
+    <button type="button" class="btn primary" data-act="stationAdd">İstasyon ekle</button>`;
+  else body = `
+    <p style="margin-top:0">${remote}</p>
+    <details class="small">
+      <summary>Dükkan bilgisayarına kurulum (bir kez)</summary>
+      <ol style="padding-left:18px">
+        <li>Dükkandaki Windows bilgisayarda uygulamayı indirip kurun. Windows uyarı gösterirse <strong>Ek bilgi → Yine de çalıştır</strong> deyin.</li>
+        <li>Masaüstündeki <strong>Masis Mobilya</strong> simgesini açıp giriş yapın.</li>
+        <li><strong>Ayarlar → Dükkandaki yazıcı → İstasyon ekle</strong> deyip yazıcıyı seçin.</li>
+      </ol>
+      <a class="btn" href="${DESKTOP_DOWNLOAD}">Windows uygulamasını indir</a>
+    </details>`;
+  return `<section class="card card-pad">
+    <h2 style="margin-bottom:8px">Dükkandaki yazıcı</h2>
+    <p class="muted" style="margin-top:0">Telefondan "Dükkanda yazdır" denen sipariş fişleri dükkandaki istasyondan çıkar.</p>
+    ${body}
+  </section>`;
+}
+
 async function pageStation() {
+  Object.assign(viewActions, stationActions);
+  if (desktop && !desktopInfo?.station) {
+    view.innerHTML = `<div class="page-head"><h1>Yazıcı istasyonu</h1></div><div class="two-col">${stationCard(null)}</div>`;
+    return;
+  }
   view.innerHTML = `
     <div class="page-head">
-      <div><h1>Yazıcı istasyonu</h1><div class="muted small">Bu pencere açık kaldıkça uzaktan gönderilen sipariş fişleri buradaki yazıcıdan çıkar.</div></div>
+      <div><h1>Yazıcı istasyonu</h1><div class="muted small">${desktop
+        ? `${esc(desktopInfo.computer)} · ${esc(printerLabel())}`
+        : 'Bu pencere açık kaldıkça uzaktan gönderilen sipariş fişleri buradaki yazıcıdan çıkar.'}</div></div>
     </div>
     <div class="two-col">
       <section class="card card-pad">
-        <div id="stState" class="station-state">Başlatılıyor…</div>
-        <p class="muted small" style="margin-bottom:0">Bilgisayar uyku moduna geçerse veya bu pencere kapanırsa fişler sırada bekler, pencere tekrar açılınca yazdırılır (1 gün içinde).</p>
+        <div id="stState" class="station-state"></div>
+        <p class="muted small" style="margin-bottom:0">${desktop
+          ? 'Bilgisayar kapalıysa fişler sırada bekler, açılınca yazdırılır (1 gün içinde).'
+          : 'Bilgisayar uyku moduna geçerse veya bu pencere kapanırsa fişler sırada bekler, pencere tekrar açılınca yazdırılır (1 gün içinde).'}</p>
       </section>
       <section class="card">
         <div class="card-head"><h2>Son gönderilen fişler</h2></div>
@@ -1844,58 +1988,40 @@ async function pageStation() {
       </section>
     </div>`;
 
-  let stopped = false, busy = false, timer = null, wake = null;
-  const state = (html, cls = '') => { const el = $('#stState'); if (el) { el.className = `station-state ${cls}`; el.innerHTML = html; } };
+  // Masaüstünde istasyon zaten arka planda çalışır, sayfa yalnızca onu gösterir.
+  // Tarayıcıda (Chrome --kiosk-printing) istasyon bu sayfa açık olduğu sürece çalışır.
+  const st = desktopStation || createStation({
+    print: async (html, title) => {
+      setPrint(html, title);
+      try {
+        await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 50)));
+        window.print(); // --kiosk-printing ile pencere açmadan varsayılan yazıcıya gönderir
+      } finally { clearPrint(); }
+    },
+  });
+  const show = () => { const el = $('#stState'); if (el) { el.className = `station-state ${st.cls}`; el.innerHTML = st.html; } };
+  st.onChange = show;
+  st.onJobs = (jobs) => { const el = $('#stJobs'); if (el) el.innerHTML = jobs.map(printJobRow).join('') || '<div class="empty">Henüz fiş gönderilmedi.</div>'; };
+  show();
+  viewActions.reprint = async (el) => { await api('/api/print-jobs', { method: 'POST', body: { sale_id: Number(el.dataset.sale) } }); st.poke(); };
+
+  if (desktopStation) {
+    pageCleanup = () => { st.onChange = null; st.onJobs = null; };
+    st.poke();
+    return;
+  }
+  let wake = null, left = false;
   const keepAwake = async () => {
-    try { if (!stopped && document.visibilityState === 'visible' && !wake) { wake = await navigator.wakeLock?.request('screen'); wake?.addEventListener('release', () => { wake = null; }); } } catch { /* desteklenmiyor */ }
+    try { if (!left && document.visibilityState === 'visible' && !wake) { wake = await navigator.wakeLock?.request('screen'); wake?.addEventListener('release', () => { wake = null; }); } } catch { /* desteklenmiyor */ }
   };
   document.addEventListener('visibilitychange', keepAwake);
   keepAwake();
-
-  async function printJob(job) {
-    try {
-      const { html, title } = await loadSlip(job.sale_id);
-      state(`Yazdırılıyor: Satış #${job.sale_id}…`, 'busy');
-      setPrint(html, title);
-      await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 50)));
-      window.print(); // --kiosk-printing ile pencere açmadan varsayılan yazıcıya gönderir
-      clearPrint();
-      await api(`/api/print-jobs/${job.id}`, { method: 'PUT', body: { ok: true } });
-    } catch (err) {
-      clearPrint();
-      if (err instanceof AuthError) throw err;
-      await api(`/api/print-jobs/${job.id}`, { method: 'PUT', body: { ok: false, error: err.message } });
-    }
-  }
-
-  async function tick() {
-    if (stopped || busy) return;
-    if (!$('#stJobs')) { stop(); return; } // sayfa başka bir görünümle değiştiyse arka planda yazdırmaya devam etme
-    busy = true;
-    try {
-      let job;
-      while (!stopped && (job = await api('/api/print-jobs/next', { method: 'POST' }))) await printJob(job);
-      const d = await api('/api/print-jobs');
-      if (stopped) return;
-      $('#stJobs').innerHTML = d.jobs.map(printJobRow).join('') || '<div class="empty">Henüz fiş gönderilmedi.</div>';
-      state(`<span class="dot ok"></span> Çalışıyor — son kontrol ${new Date().toLocaleTimeString('tr-TR')}`, 'ok');
-    } catch (err) {
-      if (err instanceof AuthError) { stop(); return; } // giriş ekranı açıldı; tekrar girilince sayfa yeniden başlar
-      state(`<span class="dot bad"></span> ${esc(err.message)} Tekrar denenecek…`, 'bad');
-    } finally {
-      busy = false;
-      if (!stopped) timer = setTimeout(tick, 5000);
-    }
-  }
-  function stop() {
-    stopped = true;
-    clearTimeout(timer);
+  pageCleanup = () => {
+    left = true;
+    st.stop();
     document.removeEventListener('visibilitychange', keepAwake);
     wake?.release().catch(() => {});
-  }
-  pageCleanup = stop;
-  viewActions.reprint = async (el) => { await api('/api/print-jobs', { method: 'POST', body: { sale_id: Number(el.dataset.sale) } }); clearTimeout(timer); tick(); };
-  tick();
+  };
 }
 
 const PAGES = { '': pageDashboard, stok: pageStock, satislar: pageSales, musteriler: pageCustomers, toptancilar: pageWholesalers, kasa: pageKasa, mesaj: pageMessages, ayarlar: pageSettings, yazici: pageStation };
@@ -1905,6 +2031,9 @@ const PAGES = { '': pageDashboard, stok: pageStock, satislar: pageSales, musteri
 // =====================================================================
 function showAuth(message = '') {
   closeModal();
+  pageCleanup?.(); pageCleanup = null;
+  stopDesktopStation();
+  desktop?.needLogin(); // istasyon gizli çalışırken oturum kapandıysa pencere öne gelsin
   $('#shell').hidden = true;
   const el = $('#auth');
   el.hidden = false;
@@ -1945,6 +2074,7 @@ async function enter() {
     await auth.signOut();
     throw new Error('Bu hesabın uygulamaya erişim yetkisi yok.');
   }
+  await startDesktopStation();
   showApp();
 }
 
@@ -1968,6 +2098,15 @@ $('#logoutBtn').addEventListener('click', logout);
 
 (async function boot() {
   if (!auth.signedIn) return showAuth();
-  try { await enter(); }
-  catch (err) { showAuth(err.message); }
+  // Bilgisayar yeni açıldıysa internet gecikebilir: oturum duruyorsa giriş istemeden tekrar dene
+  for (;;) {
+    try { return await enter(); }
+    catch (err) {
+      if (err instanceof AuthError || !auth.signedIn) return showAuth(err.message);
+      $('#auth').hidden = false;
+      $('#auth').innerHTML = `<div class="card auth-card"><h1>Masis Mobilya</h1><p class="muted">${esc(err.message)}</p><p class="muted">Tekrar deneniyor…</p><button type="button" class="btn block" id="bootLogin">Yeniden giriş yap</button></div>`;
+      const giveUp = await new Promise((r) => { $('#bootLogin').onclick = () => r(true); setTimeout(() => r(false), 5000); });
+      if (giveUp) return showAuth();
+    }
+  }
 })();

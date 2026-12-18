@@ -1,0 +1,31 @@
+{
+  "name": "masis-mobilya-masaustu",
+  "productName": "Masis Mobilya",
+  "version": "1.0.0",
+  "description": "Masis Mobilya masaüstü uygulaması ve yazıcı istasyonu",
+  "author": "Masis Mobilya",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "build": "LANG=C.UTF-8 electron-builder --win --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.masismobilya.masaustu",
+    "files": ["main.cjs", "preload.cjs", "baglanti.html", "tray.png"],
+    "electronLanguages": ["tr", "en-US"],
+    "win": { "target": "nsis", "icon": "build/icon.png" },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": "always",
+      "shortcutName": "Masis Mobilya",
+      "language": "1055",
+      "artifactName": "Masis-Mobilya-Kurulum.${ext}"
+    }
+  }
+}

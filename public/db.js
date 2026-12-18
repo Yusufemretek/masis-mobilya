@@ -39,6 +39,9 @@ async function authFetch(path, { method = 'POST', body, token } = {}) {
   let data = null;
   try { data = await res.json(); } catch { /* boş yanıt */ }
   if (!res.ok) {
+    // Sunucu geçici olarak yanıt veremiyorsa oturum geçersiz sayılmaz (yoksa kısa bir kesinti çıkış yaptırır)
+    if (res.status >= 500) throw new Error(data?.message || 'Sunucuya ulaşılamadı. Biraz sonra tekrar deneyin.');
+    if (res.status === 429) throw new Error(AUTH_MSG.over_request_rate_limit);
     const code = data?.error_code || data?.code || data?.error;
     throw new AuthError(AUTH_MSG[code] || data?.msg || data?.error_description || data?.message || 'Giriş işlemi başarısız.');
   }
@@ -65,14 +68,19 @@ export const auth = {
   async signOut() {
     const token = session?.access_token;
     save(null);
-    if (token) await authFetch('logout', { token }).catch(() => {});
+    // scope=local: yalnızca bu cihaz çıkar; dükkandaki istasyonun oturumu açık kalır
+    if (token) await authFetch('logout?scope=local', { token }).catch(() => {});
   },
 
   async refresh() {
     if (!session?.refresh_token) throw new AuthError('Oturum açmanız gerekiyor.');
     refreshing ??= authFetch('token?grant_type=refresh_token', { body: { refresh_token: session.refresh_token } })
       .then(store)
-      .catch((e) => { save(null); throw new AuthError(e instanceof AuthError ? 'Oturum süresi doldu, tekrar giriş yapın.' : e.message); })
+      .catch((e) => {
+        if (!(e instanceof AuthError)) throw e; // internet kesintisi: oturum durur, sonra tekrar denenir
+        save(null);
+        throw new AuthError('Oturum süresi doldu, tekrar giriş yapın.');
+      })
       .finally(() => { refreshing = null; });
     return refreshing;
   },
